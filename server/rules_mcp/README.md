@@ -108,7 +108,8 @@ with a real rules question to confirm `rule_id`-tagged citations come back.
 `tests/` covers the parser, glossary, index checks and refresh with small fixtures. From `server/`:
 
 ```bash
-pip install -r rules_mcp/requirements.txt pytest
+pip install -r rules_mcp/requirements.txt
+pip install pytest
 python -m pytest rules_mcp/tests/
 ```
 

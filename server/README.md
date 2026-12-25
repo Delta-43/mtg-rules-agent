@@ -19,7 +19,8 @@ From the repo root, with Python 3.11 or newer:
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r server/requirements.txt -r server/requirements-dev.txt
+.venv/bin/pip install -r server/requirements.txt
+.venv/bin/pip install -r server/requirements-dev.txt
 .venv/bin/python -m pytest server/tests/
 (cd server/scryfall_mcp && npm ci && npm test)
 ```
