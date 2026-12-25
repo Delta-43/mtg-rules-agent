@@ -29,5 +29,6 @@ Version 2.0.0 (released 2026-12-25), for one person hosting on their own server.
 - Conversations are kept until deleted; nothing expires them.
 - No published images: `docker compose` builds them on your machine.
 - Small local models still misread some of the harder rules questions.
-- Not tried with a live OpenRouter key since version 2: the request format is unit-tested only.
+- OpenRouter has had one live question, answered correctly (Claude Haiku 5.5, with Jev as classifier).
+  Its embeddings are only unit-tested.
 - The chat app examples were run with stand-ins for Discord and Telegram, not the real services.
