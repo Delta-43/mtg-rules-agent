@@ -1,9 +1,11 @@
 # The judge and its two tool servers. Settings come from .env (./setup.sh writes
-# it; .env.example lists them all). Web search is optional: COMPOSE_PROFILES=search.
+# it; .env.example lists them all). Uses the published images; add --build to run
+# this folder's code instead. Web search is optional: COMPOSE_PROFILES=search.
 name: mtg-rules-agent
 
 services:
   mtg-judge:
+    image: ghcr.io/delta-43/mtg-rules-agent-judge:${IMAGE_TAG:-v2}
     build: ./server
     ports:
       # This machine only, unless BIND_ADDRESS says otherwise (that needs an API_KEY).
@@ -54,6 +56,7 @@ services:
       start_period: 30s
 
   rules-mcp:
+    image: ghcr.io/delta-43/mtg-rules-agent-rules:${IMAGE_TAG:-v2}
     build: ./server/rules_mcp
     ports:
       - "127.0.0.1:${RULES_MCP_PORT:-8100}:8100"
@@ -83,6 +86,7 @@ services:
       start_period: 45m
 
   scryfall-mcp:
+    image: ghcr.io/delta-43/mtg-rules-agent-scryfall:${IMAGE_TAG:-v2}
     build: ./server/scryfall_mcp
     ports:
       - "127.0.0.1:${SCRYFALL_MCP_PORT:-3000}:3000"

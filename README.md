@@ -96,7 +96,7 @@ You need [Docker](https://docs.docker.com/get-docker/) with Compose, and a model
 git clone https://github.com/Delta-43/mtg-rules-agent.git
 cd mtg-rules-agent
 ./setup.sh                      # asks a few questions, writes .env
-docker compose up -d --build
+docker compose up -d            # downloads the images and starts
 ```
 
 The first start downloads and indexes the rules, which takes a few minutes. Then
@@ -104,6 +104,16 @@ open <http://localhost:8000>, or run `./scripts/chat_cli.py` (it needs Python an
 
 **`.env` is the only settings file.** Run `./setup.sh` again or edit it by hand
 ([`.env.example`](.env.example) explains every setting), then `docker compose up -d`.
+
+The images are on GitHub's registry, for x86-64 and ARM64. To update to the newest version 2:
+
+```bash
+git pull
+docker compose pull
+docker compose up -d
+```
+
+To run your own changes instead, use `docker compose up -d --build`.
 
 ## 🤖 Choose your models
 

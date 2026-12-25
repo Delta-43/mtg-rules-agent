@@ -88,7 +88,7 @@ fi
 echo
 echo "Saved to .env. Start the judge with:"
 echo
-echo "    docker compose up -d --build"
+echo "    docker compose up -d"
 echo
 echo "The first start downloads and indexes the rules, which takes a few minutes."
 echo "Then ask it something: ./scripts/chat_cli.py, or http://localhost:$(p="$(get PORT)"; echo "${p:-8000}")"

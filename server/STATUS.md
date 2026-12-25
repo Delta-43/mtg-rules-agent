@@ -2,7 +2,7 @@
 
 _Where this stands right now. Update it when that changes._
 
-Version 2.0.0 (released 2026-12-25), for one person hosting on their own server. See [`README.md`](README.md) for the layout.
+Version 2.1.0, for one person hosting on their own server. See [`README.md`](README.md) for the layout.
 
 ## Works
 
@@ -12,6 +12,7 @@ Version 2.0.0 (released 2026-12-25), for one person hosting on their own server.
 - Rule numbers checked against the rules, links checked against search results, and
   known model misbehaviour cleaned up after the answer.
 - Rules downloaded, indexed, and refreshed daily.
+- Published images for x86-64 and ARM64, built by `.github/workflows/images.yml` on each release.
 - Optional: web search (SearXNG, Brave), a classifier, a fallback chat model, an API key.
 
 ## Tested how
@@ -27,7 +28,6 @@ Version 2.0.0 (released 2026-12-25), for one person hosting on their own server.
 ## Known gaps
 
 - Conversations are kept until deleted; nothing expires them.
-- No published images: `docker compose` builds them on your machine.
 - Small local models still misread some of the harder rules questions.
 - OpenRouter has had one live question, answered correctly (Claude Haiku 5.5, with Jev as classifier).
   Its embeddings are only unit-tested.

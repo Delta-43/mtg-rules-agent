@@ -1,0 +1,67 @@
+# Publishes the three images to ghcr.io when a release is published, for PCs
+# and ARM machines. On a pull request it only checks that they build.
+name: images
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/images.yml"
+      - "server/**/Dockerfile"
+      - "server/requirements.txt"
+      - "server/rules_mcp/requirements.txt"
+      - "server/scryfall_mcp/package-lock.json"
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: judge, context: server, about: "Magic: The Gathering rules judge: API and agent"}
+          - {name: rules, context: server/rules_mcp, about: "MCP server for the Magic: The Gathering Comprehensive Rules"}
+          - {name: scryfall, context: server/scryfall_mcp, about: "MCP server for Magic cards and rulings from Scryfall"}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/delta-43/mtg-rules-agent-${{ matrix.name }}
+          # Release v2.1.0 becomes v2.1.0, v2.1, v2 and latest.
+          tags: |
+            type=semver,pattern=v{{version}}
+            type=semver,pattern=v{{major}}.{{minor}}
+            type=semver,pattern=v{{major}}
+            type=ref,event=pr
+          labels: |
+            org.opencontainers.image.title=mtg-rules-agent-${{ matrix.name }}
+            org.opencontainers.image.description=${{ matrix.about }}
+          annotations: |
+            org.opencontainers.image.description=${{ matrix.about }}
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index
+      - if: github.event_name == 'release'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name == 'release' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
