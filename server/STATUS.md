@@ -24,4 +24,7 @@ Version 2, for one person hosting on their own server. See [`README.md`](README.
 
 - Conversations are kept until deleted; nothing expires them.
 - No published images: `docker compose` builds them on your machine.
-- Small local models often misread tools or rules. No local model is recommended yet.
+- Small local models still misread some rules. Gemma 4 E4B (4-bit, 8 GB graphics card) passed 81 of
+  100 answer checks in version 2, with a median of 4 seconds an answer; on the 98 that version 1
+  could also run it was 81 against 65 (2026-12-25, 50 checks run twice). As its own classifier it
+  refused no real question in the checks, but made answers no better (79 of 100).

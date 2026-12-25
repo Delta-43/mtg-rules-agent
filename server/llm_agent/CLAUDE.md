@@ -61,7 +61,8 @@ Why the judge agent works the way it does, and what breaks easily. The project's
   thresholds (`CLASSIFIER_MODELS`), because probabilities aren't comparable across models. Neither is
   asked about card names, since models don't know recent cards: capitalised phrases go straight to
   Scryfall, and `card_names.py` finds names typed in lowercase in Scryfall's name list (two or more real
-  words only, because "The End" and "Sacrifice" are cards too).
+  words only, because "The End" and "Sacrifice" are cards too). A message that names a card from that
+  list is never declined: Gemma refused "What does The One Ring do?" whatever the prompt said.
 - **Lookups the question clearly needs are pre-loaded**, with or without a classifier:
   `_build_initial_messages()` seeds `search_rules(question)`, `get_rule_by_id` for the
   exact rules the question's **Glossary terms** cite (rules-mcp's `match_rule_terms`: keyword

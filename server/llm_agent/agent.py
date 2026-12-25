@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -1134,6 +1135,10 @@ class MTGJudgeAgent:
     async def _plan(self, user_query: str, plan: TurnPlan | None) -> TurnPlan | None:
         if plan is None and self.classifier is not None:
             plan = await self.classifier.plan(user_query)
+            if plan.declined and self._card_names is not None and self._card_names.find(user_query):
+                # Models don't know every card and refuse "What does The One
+                # Ring do?". The chat model can still decline the question.
+                plan = replace(plan, in_scope=1.0)
         return plan
 
     @staticmethod

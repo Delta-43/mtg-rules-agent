@@ -99,6 +99,9 @@ EMBEDDING_MODEL=mxbai-embed-large
 CLASSIFIER_MODEL=<a small model, or blank>
 ```
 
+Gemma 4 E4B is a good place to start: it fits an 8 GB graphics card and answers in a few
+seconds, but still gets some harder rules questions wrong.
+
 On a slow machine, raise `LLM_TIMEOUT_SECONDS`, `TURN_DEADLINE_SECONDS` and
 `CLASSIFIER_TIMEOUT_SECONDS`. `LLM_REASONING_EFFORT=none` stops
 a thinking model from thinking first. Without a graphics card, expect answers to take minutes, and
