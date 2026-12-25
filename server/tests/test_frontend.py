@@ -53,31 +53,17 @@ def test_serve_index_missing_file(client: TestClient, tmp_path: Path, monkeypatc
     assert response.json().get("detail") == "Frontend test UI not found"
 
 
-def test_static_asset_serving(client: TestClient) -> None:
-    """Ensures static assets mounted under /static can be directly fetched by the browser.
-
-    Mounting StaticFiles allows auxiliary assets such as icons, style sheets, or standalone
-    scripts to be resolved deterministically without routing through custom application handlers.
-    """
-    response: Response = client.get("/static/index.html")
-    assert response.status_code == 200
-    assert "text/html" in response.headers.get("content-type", "")
-
-    missing_response: Response = client.get("/static/non_existent_asset.xyz")
-    assert missing_response.status_code == 404
-
-
 def test_health_endpoint_schema_and_regression(client: TestClient) -> None:
     """Verifies that GET /health remains backwards-compatible and reports required service metrics.
 
-    Orchestration tools, Caddy reverse proxies, and the frontend status indicator rely on this
+    Compose's health check and the frontend status indicator rely on this
     contract to determine whether backend MCP rules and Scryfall services are healthy.
     """
     response: Response = client.get("/health")
     assert response.status_code == 200
     data: dict[str, object] = response.json()
     assert data.get("status") == "healthy"
-    assert "provider" in data
+    assert "model" in data
     assert "ready" in data
     assert "mcp_servers" in data
 

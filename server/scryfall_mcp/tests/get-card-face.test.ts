@@ -115,6 +115,46 @@ function createDoubleFacedCard(): ScryfallCard {
 }
 
 describe("GetCardTool face handling", () => {
+  it("shows every door's cost and the whole card's mana value for a Room", async () => {
+    const base = createDoubleFacedCard();
+    const room = {
+      ...base,
+      name: "Unholy Annex // Ritual Chamber",
+      layout: "split",
+      cmc: 8,
+      mana_cost: "{2}{B} // {3}{B}{B}",
+      type_line: "Enchantment — Room",
+      card_faces: [
+        { ...base.card_faces![0], name: "Unholy Annex", mana_cost: "{2}{B}",
+          oracle_text: "At the beginning of your end step, draw a card." },
+        { ...base.card_faces![1], name: "Ritual Chamber", mana_cost: "{3}{B}{B}",
+          oracle_text: "When you unlock this door, create a 6/6 Demon." },
+      ],
+    } satisfies ScryfallCard;
+    const tool = new GetCardTool({ getCard: vi.fn().mockResolvedValue(room) } as never);
+
+    const text = (await tool.execute({ identifier: "Unholy Annex", include_image: false }))
+      .content[0].text;
+
+    expect(text).toContain("**Mana Cost:** {2}{B} // {3}{B}{B}");
+    expect(text).toContain("**Mana Value:** 8");
+    expect(text).toContain("Unholy Annex ({2}{B}): At the beginning");
+    expect(text).toContain("Ritual Chamber ({3}{B}{B}): When you unlock");
+  });
+
+  it("joins face costs when only the faces carry one", async () => {
+    const tool = new GetCardTool({
+      getCard: vi.fn().mockResolvedValue(createDoubleFacedCard()),
+    } as never);
+
+    const text = (await tool.execute({ identifier: "Front Name", include_image: false }))
+      .content[0].text;
+
+    expect(text).toContain("**Mana Cost:** {1}{U}\n");
+    expect(text).toContain("**Mana Value:** 2");
+    expect(text).toContain("Back Name: Back face text.");
+  });
+
   it("accepts four-character set codes advertised by the tool schema", async () => {
     const getCard = vi.fn().mockResolvedValue(createDoubleFacedCard());
     const tool = new GetCardTool({ getCard } as never);

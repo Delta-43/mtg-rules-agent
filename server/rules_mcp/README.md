@@ -36,6 +36,19 @@ so it can be lifted into its own repository unchanged.
   `llm_agent/agent.py`'s deterministic `FRAMEWORK_CHAPTER_TRIGGERS`, which
   pre-seeds a call to this tool for questions matching a known keyword
   list, ahead of the model's own reasoning.
+- `match_rule_terms(text)` — finds Comprehensive Rules **Glossary** terms in a
+  question (keyword abilities like "Deathtouch", keyword actions like
+  "Proliferate", defined terms like "Dies") and returns the rule numbers each
+  entry cites, as JSON. The judge backend uses it to pre-load those exact
+  rules; the answering model never sees this tool. The glossary is parsed
+  from the same PDF (`glossary.py`) into `MagicCompRules_glossary.json` beside
+  the rules JSON; a boot that finds it missing builds it from the PDF on disk
+  without re-ingesting anything.
+- `get_rule_text(rule_ids)` — whole rules, exactly as the parser holds them
+  (section, text, lettered subrules), as JSON. The judge backend sends each
+  cited rule's text with the answer so a reader can open it; the answering
+  model never sees this tool. It reads the parsed rules JSON, not the vector
+  index, whose chunks overlap and can split a line.
 
 ## Transport
 
@@ -45,22 +58,23 @@ Runs over MCP **Streamable HTTP**:
 python -m rules_mcp.server
 ```
 
+**It does not serve HTTP until its first ingest finishes**, which takes minutes from an empty index
+and seconds with an existing one. Anything that depends on it must wait for its health check.
+
 Configure with environment variables (see `settings.py`):
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `HTTP_HOST` | `0.0.0.0` | Bind address |
 | `HTTP_PORT` | `8100` | Bind port |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama endpoint for embeddings (when `EMBEDDING_PROVIDER=local`) |
-| `EMBEDDING_MODEL` | `mxbai-embed-large` | Local embedding model |
-| `EMBEDDING_PROVIDER` | `local` | `local` (Ollama) or `hosted` (OpenRouter) — see "Embedding provider" below |
-| `OPENROUTER_EMBEDDING_API_KEY` | *(none)* | Required when `EMBEDDING_PROVIDER=hosted` — a separate key from the main backend's `OPENROUTER_API_KEY` on purpose |
-| `OPENROUTER_EMBEDDING_MODEL` | `baai/bge-m3` | Hosted embedding model id |
-| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Hosted embedding API base URL |
+| `EMBEDDING_BASE_URL` | `LLM_BASE_URL` | Any OpenAI-compatible server, ending in `/v1` |
+| `EMBEDDING_MODEL` | *(required)* | Embedding model; `test/hash` is a keyless stand-in for CI |
+| `EMBEDDING_API_KEY` | *(none)* | Defaults to `LLM_API_KEY` when the server is the same |
 | `CHROMA_PERSIST_DIR` | `./data/chroma` | Vector store path |
 | `CHROMA_COLLECTION_NAME` | `mtg_rules` | Chroma collection name |
 | `PDF_PARSER_DIR` | `./data/pdf_parser` | Rules PDF/JSON path |
 | `REFRESH_ON_BOOT` | `true` | Check for a newer rules PDF and re-ingest on startup |
+| `REFRESH_INTERVAL_HOURS` | `24` | While running, check this often for a newer rules PDF (0 = only at boot) |
 | `INGEST_CONCURRENCY` | CPU count, capped at 8 | Concurrent embedding batches during ingestion — see "Ingestion concurrency" below |
 
 ## Running standalone
@@ -68,14 +82,16 @@ Configure with environment variables (see `settings.py`):
 ```bash
 python3 -m venv .venv
 ./.venv/bin/pip install -r requirements.txt
-OLLAMA_BASE_URL=http://localhost:11434 ./.venv/bin/python -m rules_mcp.server
+EMBEDDING_BASE_URL=http://localhost:11434/v1 EMBEDDING_MODEL=mxbai-embed-large ./.venv/bin/python -m rules_mcp.server
 ```
 
 Or via Docker (this directory is a self-contained build context):
 
 ```bash
 docker build -t mtg-rules-mcp .
-docker run -p 8100:8100 -e OLLAMA_BASE_URL=http://host.docker.internal:11434 mtg-rules-mcp
+docker run -p 127.0.0.1:8100:8100 --add-host host.docker.internal:host-gateway \
+  -e EMBEDDING_BASE_URL=http://host.docker.internal:11434/v1 \
+  -e EMBEDDING_MODEL=mxbai-embed-large mtg-rules-mcp
 ```
 
 ## Verifying with the MCP Inspector
@@ -87,13 +103,28 @@ npx @modelcontextprotocol/inspector
 Connect to `http://localhost:8100/mcp` (Streamable HTTP) and call `search_rules`
 with a real rules question to confirm `rule_id`-tagged citations come back.
 
+## Running tests
+
+`tests/` covers the parser, glossary, index checks and refresh with small fixtures. From `server/`:
+
+```bash
+pip install -r rules_mcp/requirements.txt
+pip install pytest
+python -m pytest rules_mcp/tests/
+```
+
 ## Manual ingestion
 
 The server re-ingests automatically on boot when the rules PDF changed or the
-Chroma index is empty (see `REFRESH_ON_BOOT`). Ingestion is incremental: each
+Chroma index is empty (see `REFRESH_ON_BOOT`), and checks Wizards' rules page
+again every `REFRESH_INTERVAL_HOURS` while it runs: a new edition is
+re-embedded in place, without a restart, and searches keep working meanwhile.
+`/health` reports the indexed edition (`rules.effective`: the PDF's own
+"effective as of" date, recorded in `.rules_edition` beside the index only
+after an ingest succeeds, so a failed ingest is retried at the next check). Ingestion is incremental: each
 rule's content hash is tracked in a `.ingest_manifest.json` file next to the
 Chroma persist dir, so a Comprehensive Rules update only re-embeds the rules
-whose text actually changed, not the whole ~1300-chunk collection.
+whose text actually changed, not the whole collection (1,174 rules in 1,955 chunks today).
 
 To force a full rebuild manually (wipes and re-embeds everything):
 
@@ -107,38 +138,23 @@ incremental ingestion — a persist dir from before has no manifest, so its
 first incremental ingest would otherwise add new-scheme chunks without
 deleting the old ones.
 
-## Embedding provider
+## Embeddings
 
-Embedding runs locally via Ollama by default (`EMBEDDING_PROVIDER=local`),
-matching the rest of this project's local-first stance. Set
-`EMBEDDING_PROVIDER=hosted` (with `OPENROUTER_API_KEY`) to embed via
-OpenRouter's OpenAI-compatible `/embeddings` endpoint instead — useful on
-slower or low-core-count hardware where local embedding is genuinely
-compute-bound (raising `INGEST_CONCURRENCY` alone doesn't help there; see
-below). `baai/bge-m3` (the default hosted model) happens to produce the
-same 1024-dimension vectors as `mxbai-embed-large`, but **dimension
-matching is not the same as vector-space compatibility** — two different
-embedding models don't place semantically similar text at comparable
-coordinates, even at the same dimension. `ingest()` tracks which
-provider+model produced the current collection (`.embedding_signature`
-next to the Chroma persist dir) and automatically forces a full re-embed,
-not an incremental diff, whenever that changes — switching providers never
-silently mixes two incompatible vector spaces in one collection. Verified:
-ingesting fresh under `hosted`, then re-ingesting under `local` on the same
-collection, correctly triggers "Embedding provider changed ... forcing a
-full re-embed" and produces a clean, fully re-embedded collection; a
-same-provider re-run afterward is still a true no-op.
+Embedding uses the `/embeddings` endpoint of any OpenAI-compatible server (`EMBEDDING_BASE_URL`,
+`EMBEDDING_MODEL`). **Matching dimensions is not the same as a compatible vector
+space**: two embedding models don't place similar text at comparable
+coordinates. `ingest()` records which model built the collection
+(`.embedding_signature` next to the Chroma persist dir) and forces a full
+re-embed, not an incremental diff, whenever it changes, so a model switch
+never mixes two vector spaces in one collection.
+
+`EMBEDDING_MODEL=test/hash` gives deterministic, keyless vectors
+from a SHA-256 of the text. Search results are meaningless; CI's smoke test
+uses it.
 
 ## Ingestion concurrency
 
 `INGEST_CONCURRENCY` (default: CPU count, capped at 8) controls how many
-embedding batches `ingest()` sends concurrently. Whether this actually
-speeds anything up depends on where the real bottleneck is — measured on a
-4-core, CPU-only, no-GPU host, it made **no measurable difference**,
-because the bottleneck there was raw CPU compute for the embedding model
-itself, not request queueing (raising `OLLAMA_NUM_PARALLEL` on the Ollama
-side didn't help either, for the same reason). It should genuinely help on
-hardware where queueing/latency is the limiting factor instead — more
-cores, or hosted embeddings (see above), which moves the compute off the
-ingesting host entirely rather than trying to parallelize a
-already-saturated local CPU.
+embedding batches `ingest()` sends concurrently. Hosted embeddings are
+latency-bound, so a few requests in flight shorten a full rebuild; past
+about 8, 429 "model busy" retries eat the gain.

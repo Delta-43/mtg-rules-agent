@@ -1,301 +1,262 @@
 import asyncio
+import ipaddress
 import json
 import logging
-import sqlite3
-import time
+import secrets
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Literal
+from weakref import WeakValueDictionary
 
-import requests
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Path as PathParam
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
 
+from app_api.text_format import split_text, to_plain
 from core_config import Config
-from core_config.metrics import HTTP_STREAMING_TTFT_SECONDS
 from llm_agent import MTGJudgeAgent, build_agent
-from llm_agent.llm_provider import LLMConfigError
 
 logging.basicConfig(level=getattr(logging, Config.LOG_LEVEL))
 logger = logging.getLogger(__name__)
 
-STATIC_DIR: Path = Path(__file__).resolve().parent / "static"
-INDEX_FILE: Path = STATIC_DIR / "index.html"
+INDEX_FILE = Path(__file__).resolve().parent / "static" / "index.html"
+
+# Chat apps pick their own ids ("telegram-12345", "discord-98765").
+_CONVERSATION_ID = r"^[A-Za-z0-9._:-]{1,128}$"
+
+judge_agent: MTGJudgeAgent | None = None
+# Two quick messages in one chat are answered one after the other: run
+# together, each would miss the other's turn and could cite its sources.
+_conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
-def _client_ip(request: Request) -> str:
-    """Best-effort real client IP behind a reverse proxy / tunnel chain.
-
-    Without this, every anonymous request -- from every real visitor,
-    combined -- collapses to the same bucket: the proxy's own container/host
-    IP, since `get_remote_address()` just reads the raw ASGI socket peer,
-    which for any proxied request is always the last hop (the proxy), never
-    the actual visitor. That means the anonymous daily quota and per-minute
-    rate limit would, in practice, become one shared pool across every
-    anonymous visitor at once rather than per-visitor as documented --
-    confirmed live on a deployment fronted by Caddy + a Cloudflare Tunnel:
-    the proxy's own bridge IP was the anonymous bucket key for every
-    proxied request regardless of which real IP made it.
-
-    `CF-Connecting-IP` is set by Cloudflare's own edge on every request that
-    passes through it, and Cloudflare overwrites any client-supplied value
-    of this specific header at their edge -- so for traffic that genuinely
-    came through Cloudflare, it can be trusted, as long as your reverse
-    proxy's `reverse_proxy`/passthrough config doesn't strip or rewrite it.
-    Falls back to the first hop of `X-Forwarded-For`, then to the raw socket
-    peer for requests that never go through a proxy at all (host-run dev via
-    `run_bot.sh`, or a direct `docker run`/test client).
-
-    Residual trust caveat, not fixed here: this only holds if the app is
-    reachable *only* through your trusted proxy/tunnel. If your public
-    reverse proxy also publishes a port on a public interface (not just
-    loopback) without a firewall blocking direct access, a client hitting it
-    that way bypasses your tunnel/edge entirely and could set an arbitrary
-    `CF-Connecting-IP` themselves, since a plain reverse proxy has no special
-    handling for this header. Confirm your own deployment actually restricts
-    public access to whatever port your proxy is bound to if you rely on a
-    tunnel/CDN edge as the sole ingress. If you're not fronting this with
-    Cloudflare specifically, adjust the header preference below to match
-    whatever your own proxy/tunnel sets.
-    """
-    cf_connecting_ip = request.headers.get("CF-Connecting-IP")
-    if cf_connecting_ip:
-        return cf_connecting_ip
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return get_remote_address(request)
-
-
-def _rate_limit_key(request: Request) -> str:
-    api_key = request.headers.get("X-API-Key")
-    return api_key or _client_ip(request)
-
-
-limiter = Limiter(key_func=_rate_limit_key)
-
-
-def _init_usage_counters_db() -> None:
-    Path(Config.CONVERSATION_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(Config.CONVERSATION_DB_PATH) as conn:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS usage_counters ("
-            "bucket_key TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, "
-            "PRIMARY KEY (bucket_key, day))"
+def check_exposure() -> None:
+    """Refuses to start where other machines can reach a server with no key:
+    there are no usage limits, so each question spends the owner's credit."""
+    if Config.API_KEY:
+        return
+    address = Config.BIND_ADDRESS
+    try:
+        private = address == "localhost" or ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        private = False
+    if not private:
+        raise RuntimeError(
+            f"Refusing to listen on {address} without an API_KEY: anyone who can reach this "
+            "server could spend your model credit. Set API_KEY, or use 127.0.0.1."
         )
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global judge_agent
-    logger.info("Initializing MTG Judge Agent (provider=%s)...", Config.LLM_PROVIDER)
-
-    if Config.LLM_PROVIDER == "hosted" and not Config.OPENROUTER_API_KEY:
-        raise LLMConfigError("LLM_PROVIDER=hosted but OPENROUTER_API_KEY is not set.")
-
-    Path(Config.CONVERSATION_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    _init_usage_counters_db()
-    async with AsyncSqliteSaver.from_conn_string(Config.CONVERSATION_DB_PATH) as saver:
+    check_exposure()
+    Path(Config.DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    async with AsyncSqliteSaver.from_conn_string(Config.DB_PATH) as saver:
         judge_agent = await build_agent(checkpointer=saver)
-        logger.info("MTG Judge Agent initialized successfully.")
         yield
-    logger.info("Shutting down MTG Judge Chatbot.")
+        judge_agent = None
 
 
 app = FastAPI(
-    title="MTG Judge Chatbot",
-    description="AI-powered Magic: The Gathering rules judge",
+    title="MTG rules judge",
+    description="Answers Magic: The Gathering rules questions, with verified citations.",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.add_middleware(SlowAPIMiddleware)
 
-if Config.CORS_ALLOWED_ORIGINS:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=Config.CORS_ALLOWED_ORIGINS,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+class APIError(HTTPException):
+    """An error with a fixed `code` a client can match on, beside the text."""
+
+    def __init__(self, status: int, code: str, detail: str) -> None:
+        super().__init__(status_code=status, detail=detail)
+        self.code = code
+
+
+@app.exception_handler(APIError)
+async def _api_error(_request: Request, exc: APIError) -> JSONResponse:
+    return JSONResponse({"code": exc.code, "detail": exc.detail}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    problems = "; ".join(
+        f"{'.'.join(str(part) for part in e['loc'][1:]) or 'body'}: {e['msg']}" for e in exc.errors()
     )
+    return JSONResponse({"code": "invalid_request", "detail": problems}, status_code=422)
 
-if STATIC_DIR.is_dir():
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-instrumentator = Instrumentator(
-    should_group_status_codes=False,
-    # "^/$" anchors to the literal root path only. Instrumentator matches
-    # excluded_handlers with re.search, not an exact-path match -- an
-    # unanchored "/" matches every handler string, since every FastAPI path
-    # contains "/" ("/chat", "/chat/stream", ...), which would silently
-    # exclude everything from instrumentation, not just root. See
-    # server/tests/test_metrics.py's anchored-regex test for the regression
-    # this guards against.
-    excluded_handlers=["/metrics", "/health", "^/$"],
-)
-instrumentator.instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
+def _require_key(request: Request) -> None:
+    given = request.headers.get("X-API-Key", "")
+    if Config.API_KEY and not secrets.compare_digest(given.encode(), Config.API_KEY.encode()):
+        raise APIError(401, "unauthorized", "Missing or wrong X-API-Key.")
+
+
+def _agent() -> MTGJudgeAgent:
+    if judge_agent is None:
+        raise APIError(503, "not_ready", "The judge is still starting. Try again shortly.")
+    return judge_agent
 
 
 class ChatRequest(BaseModel):
-    query: str = Field(..., max_length=2000)
-    conversation_id: Optional[str] = None
+    query: str = Field(max_length=2000)
+    conversation_id: str | None = Field(
+        default=None, pattern=_CONVERSATION_ID,
+        description="Send the same id again to ask a follow-up. Omit it to start fresh.",
+    )
+    format: Literal["markdown", "plain"] = "markdown"
+    max_length: int | None = Field(
+        default=None, ge=200, le=100_000,
+        description="Also return the answer as `parts`, each at most this many characters.",
+    )
+
+
+class Sources(BaseModel):
+    rules: list[str] = []
+    rulings: list[str] = []
+    web_links: list[str] = []
+    images: list[Any] = []
+    citations: list[Any] = []
+    rules_effective: str | None = None
+    rule_texts: dict[str, Any] = {}
 
 
 class ChatResponse(BaseModel):
     answer: str
-    sources: dict[str, list[str]] = {
-        "rules": [], "rulings": [], "web_links": [], "images": [], "citations": [],
-    }
+    sources: Sources
     conversation_id: str
+    parts: list[str] | None = None
 
 
-judge_agent: MTGJudgeAgent | None = None
-
-
-def _authenticate(request: Request) -> bool:
-    """True if the request carries a valid API key (authenticated tier: e.g. a
-    server-side bot or backend integration). False for keyless callers
-    (anonymous tier: e.g. a browser-based client, which can't keep a
-    client-side key secret) -- allowed through, not rejected, but subject to
-    a stricter daily quota. Only raises when a key IS present but doesn't
-    match -- a caller that tries and fails a key is rejected outright, not
-    silently downgraded to anonymous."""
-    api_key = request.headers.get("X-API-Key")
-    if api_key is None:
-        return False
-    if Config.API_KEYS and api_key not in Config.API_KEYS:
-        raise HTTPException(status_code=401, detail="Invalid API key")
-    return bool(Config.API_KEYS)
-
-
-def _check_and_increment_quota(bucket_key: str, authenticated: bool) -> None:
-    limit = Config.DAILY_QUOTA_AUTHENTICATED if authenticated else Config.DAILY_QUOTA_ANONYMOUS
-    day = datetime.now(timezone.utc).date().isoformat()
-    with sqlite3.connect(Config.CONVERSATION_DB_PATH) as conn:
-        conn.execute(
-            "INSERT INTO usage_counters (bucket_key, day, count) VALUES (?, ?, 1) "
-            "ON CONFLICT(bucket_key, day) DO UPDATE SET count = count + 1",
-            (bucket_key, day),
-        )
-        count = conn.execute(
-            "SELECT count FROM usage_counters WHERE bucket_key = ? AND day = ?",
-            (bucket_key, day),
-        ).fetchone()[0]
-    if count > limit:
-        raise HTTPException(status_code=429, detail="Daily request quota exceeded.")
-
-
-async def _validate_chat_request(request: Request, chat_request: ChatRequest) -> tuple[str, bool]:
-    """Shared pre-checks for /chat and /chat/stream. Returns (thread_id, authenticated)."""
-    authenticated = _authenticate(request)
-    # sqlite3 is sync -- run off the event loop, mirroring _check_mcp_health below.
-    await asyncio.to_thread(_check_and_increment_quota, _rate_limit_key(request), authenticated)
+def _checked(chat_request: ChatRequest) -> tuple[MTGJudgeAgent, str]:
     if not chat_request.query.strip():
-        raise HTTPException(status_code=400, detail="Query cannot be empty")
-    if judge_agent is None:
-        raise HTTPException(
-            status_code=503, detail="Service not ready. Please wait for initialization."
-        )
-    thread_id = chat_request.conversation_id or uuid.uuid4().hex
-    return thread_id, authenticated
+        raise APIError(400, "empty_query", "Query cannot be empty")
+    return _agent(), chat_request.conversation_id or uuid.uuid4().hex
 
 
-@app.get("/", response_class=FileResponse, include_in_schema=False)
-async def serve_index() -> FileResponse:
-    """Serves a zero-build browser test harness for developers to interact with the MTG Judge Chatbot.
+def _lock(conversation_id: str) -> asyncio.Lock:
+    return _conversation_locks.setdefault(conversation_id, asyncio.Lock())
 
-    Serving this lightweight single-page interface directly from FastAPI eliminates external CDN
-    dependencies, avoids separate build pipelines, and allows manual testing in both host and
-    containerized deployment environments. This is a developer tool, not a production frontend --
-    build your own client against `/chat`/`/chat/stream` for real end-user access.
-    """
-    if not INDEX_FILE.is_file():
-        raise HTTPException(status_code=404, detail="Frontend test UI not found")
-    return FileResponse(
-        INDEX_FILE,
-        media_type="text/html",
-        headers={"Cache-Control": "no-cache, must-revalidate"},
+
+def _formatted(answer: str, chat_request: ChatRequest) -> str:
+    return to_plain(answer) if chat_request.format == "plain" else answer
+
+
+@app.post("/chat", dependencies=[Depends(_require_key)], response_model_exclude_none=True)
+async def chat(chat_request: ChatRequest) -> ChatResponse:
+    agent, conversation_id = _checked(chat_request)
+    async with _lock(conversation_id):
+        result = await agent.query(chat_request.query, conversation_id)
+    if result.get("failed"):
+        raise APIError(502, "answer_failed", result["answer"])
+    answer = _formatted(result["answer"], chat_request)
+    return ChatResponse(
+        answer=answer,
+        sources=Sources(**result["sources"]),
+        conversation_id=conversation_id,
+        parts=split_text(answer, chat_request.max_length) if chat_request.max_length else None,
     )
 
 
-@app.post("/chat", response_model=ChatResponse)
-@limiter.limit(f"{Config.RATE_LIMIT_PER_MINUTE}/minute")
-async def chat(request: Request, chat_request: ChatRequest):
-    thread_id, _authenticated = await _validate_chat_request(request, chat_request)
-    result = await judge_agent.query(chat_request.query, thread_id=thread_id)
-    return ChatResponse(**result, conversation_id=thread_id)
+def _event(name: str, data: dict[str, Any]) -> str:
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
 
 
-async def _sse_chat_events(user_query: str, thread_id: str):
-    start_time = time.perf_counter()
-    first_token_recorded = False
+async def _chat_events(
+    agent: MTGJudgeAgent, chat_request: ChatRequest, conversation_id: str
+) -> AsyncIterator[str]:
+    answer = ""
+    sources: dict[str, Any] = {}
+    failed = {"code": "answer_failed", "message": "Something went wrong. Please try again."}
     try:
-        async for kind, payload in judge_agent.stream_tokens(user_query, thread_id=thread_id):
-            if kind == "token":
-                if not first_token_recorded:
-                    HTTP_STREAMING_TTFT_SECONDS.observe(time.perf_counter() - start_time)
-                    first_token_recorded = True
-                yield f"event: token\ndata: {json.dumps({'text': payload})}\n\n"
-            elif kind == "error":
-                yield f"event: error\ndata: {json.dumps({'message': payload})}\n\n"
-                return
-            elif kind == "sources":
-                yield f"event: sources\ndata: {json.dumps(payload)}\n\n"
+        async with _lock(conversation_id):
+            async for kind, payload in agent.stream_tokens(chat_request.query, conversation_id):
+                if kind == "token":
+                    answer += payload
+                    yield _event("token", {"text": payload})
+                elif kind == "replace":
+                    answer = payload
+                    if chat_request.format == "markdown":
+                        yield _event("replace", {"text": payload})
+                elif kind == "sources":
+                    sources = payload
+                elif kind == "error":
+                    yield _event("error", {**failed, "message": payload})
+                    return
     except Exception:
-        logger.exception("Streaming agent run failed for query: %r", user_query)
-        yield f"event: error\ndata: {json.dumps({'message': 'I ran into an error processing your question. Please try again.'})}\n\n"
+        logger.exception("Streaming failed (conversation %s)", conversation_id)
+        yield _event("error", failed)
         return
-    yield f"event: done\ndata: {json.dumps({'conversation_id': thread_id})}\n\n"
+    if chat_request.format == "plain":
+        # Markdown can only be removed once the whole answer is there.
+        answer = to_plain(answer)
+        yield _event("replace", {"text": answer})
+    yield _event("sources", Sources(**sources).model_dump(exclude_none=True))
+    done: dict[str, Any] = {"conversation_id": conversation_id}
+    if chat_request.max_length:
+        done["parts"] = split_text(answer, chat_request.max_length)
+    yield _event("done", done)
 
 
-@app.post("/chat/stream")
-@limiter.limit(f"{Config.RATE_LIMIT_PER_MINUTE}/minute")
-async def chat_stream(request: Request, chat_request: ChatRequest):
-    thread_id, _authenticated = await _validate_chat_request(request, chat_request)
+@app.post("/chat/stream", dependencies=[Depends(_require_key)])
+async def chat_stream(chat_request: ChatRequest) -> StreamingResponse:
+    """Server-sent events: `token` {text}, `replace` {text} (show this instead
+    of the tokens so far), `sources`, then `done` {conversation_id}; or `error`
+    {code, message}."""
+    agent, conversation_id = _checked(chat_request)
     return StreamingResponse(
-        _sse_chat_events(chat_request.query, thread_id),
+        _chat_events(agent, chat_request, conversation_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
-def _mcp_health_url(mcp_url: str) -> str:
-    base = mcp_url.rsplit("/mcp", 1)[0]
-    return f"{base}/health"
+@app.delete(
+    "/conversations/{conversation_id}", status_code=204, dependencies=[Depends(_require_key)]
+)
+async def forget_conversation(
+    conversation_id: str = PathParam(pattern=_CONVERSATION_ID),
+) -> Response:
+    """Forgets a conversation (a chat app's "start over"). Unknown ids are fine."""
+    agent = _agent()
+    async with _lock(conversation_id):
+        await agent.forget_thread(conversation_id)
+    return Response(status_code=204)
 
 
-def _check_mcp_health(url: str) -> bool:
+async def _mcp_healthy(client: httpx.AsyncClient, mcp_url: str) -> bool:
     try:
-        response = requests.get(_mcp_health_url(url), timeout=2)
-        return response.status_code == 200
-    except requests.exceptions.RequestException:
+        response = await client.get(mcp_url.rsplit("/mcp", 1)[0] + "/health")
+    except httpx.HTTPError:
         return False
+    return response.status_code == 200
 
 
 @app.get("/health")
-async def health_check():
-    names = ("rules_mcp", "scryfall_mcp")
-    urls = (Config.RULES_MCP_URL, Config.SCRYFALL_MCP_URL)
-    # requests is sync -- run the checks off the event loop rather than blocking it.
-    results = await asyncio.gather(*(asyncio.to_thread(_check_mcp_health, url) for url in urls))
-    mcp_status = dict(zip(names, results))
-
+async def health() -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=2) as client:
+        rules, scryfall = await asyncio.gather(
+            _mcp_healthy(client, Config.RULES_MCP_URL),
+            _mcp_healthy(client, Config.SCRYFALL_MCP_URL),
+        )
     return {
         "status": "healthy",
-        "provider": Config.LLM_PROVIDER,
         "ready": judge_agent is not None,
-        "mcp_servers": mcp_status,
+        "model": Config.LLM_MODEL,
+        "mcp_servers": {"rules_mcp": rules, "scryfall_mcp": scryfall},
     }
+
+
+@app.get("/", include_in_schema=False)
+async def serve_index() -> FileResponse:
+    """A small page for trying the server from a browser; not a product."""
+    if not INDEX_FILE.is_file():
+        raise APIError(404, "not_found", "Frontend test UI not found")
+    return FileResponse(INDEX_FILE, headers={"Cache-Control": "no-cache, must-revalidate"})

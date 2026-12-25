@@ -45,34 +45,6 @@ export function parseEnvInt(envVar: string | undefined, defaultValue: number, mi
 }
 
 /**
- * Safely parses a float from an environment variable
- */
-export function parseEnvFloat(envVar: string | undefined, defaultValue: number, min?: number, max?: number): number {
-  if (!envVar || envVar.trim() === '') {
-    return defaultValue;
-  }
-
-  const parsed = parseFloat(envVar.trim());
-  
-  if (isNaN(parsed)) {
-    logEnvFallback("float", { envVar, defaultValue }, `Invalid float value for environment variable. Using default: ${defaultValue}`);
-    return defaultValue;
-  }
-
-  if (min !== undefined && parsed < min) {
-    logEnvFallback("float", { parsed, min }, `Environment variable value ${parsed} is below minimum ${min}. Using minimum value.`);
-    return min;
-  }
-
-  if (max !== undefined && parsed > max) {
-    logEnvFallback("float", { parsed, max }, `Environment variable value ${parsed} is above maximum ${max}. Using maximum value.`);
-    return max;
-  }
-
-  return parsed;
-}
-
-/**
  * Safely parses a boolean from an environment variable
  */
 export function parseEnvBoolean(envVar: string | undefined, defaultValue: boolean): boolean {

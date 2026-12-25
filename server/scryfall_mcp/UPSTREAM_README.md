@@ -1,3 +1,6 @@
+> Upstream's README, kept for attribution. It describes tools and files this fork has removed; see
+> [`README.md`](README.md) for what exists here.
+
 # Scryfall MCP Server
 
 Scryfall-backed MCP server for Magic: The Gathering search, rules lookup, pricing, set discovery, and deckbuilding workflows.
@@ -285,7 +288,6 @@ If the smoke command succeeds, capture the connector error text and the smoke ou
 
 Current source-of-truth docs:
 
-- [PURPOSE.md](./PURPOSE.md)
 - [CONTRIBUTING.md](./CONTRIBUTING.md)
 - [SECURITY.md](./SECURITY.md)
 - [SCRYFALL_COMPLIANCE.md](./SCRYFALL_COMPLIANCE.md)

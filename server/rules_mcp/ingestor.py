@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -10,7 +12,7 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from .embeddings import build_embeddings, embedding_signature
+from .embeddings import build_embeddings, check_embedding_server, embedding_signature
 from .settings import Settings as Config
 
 logger = logging.getLogger(__name__)
@@ -31,19 +33,78 @@ INGEST_MARKER = ".ingest_complete"
 # for every Comprehensive Rules update.
 MANIFEST_FILE = ".ingest_manifest.json"
 
-# Records which embedding provider+model produced the current collection's
-# vectors (see embeddings.embedding_signature()). If EMBEDDING_PROVIDER (or
-# the model) changes between ingests, the manifest's per-rule hashes are
+# Records which embedding model produced the current collection's vectors
+# (see embeddings.embedding_signature()). If the model changes between
+# ingests, the manifest's per-rule hashes are
 # still valid (content didn't change) but the *vectors* they point at are
 # now from the wrong embedding space -- diffing normally would skip
-# re-embedding "unchanged" rules and silently leave old-provider vectors
-# mixed in with new-provider ones in the same collection. ingest() checks
+# re-embedding "unchanged" rules and silently leave old-model vectors
+# mixed in with new-model ones in the same collection. ingest() checks
 # this file and forces a full re-embed on mismatch instead.
 EMBEDDING_SIGNATURE_FILE = ".embedding_signature"
 
 
+def _stored_collection_dimension(chroma_dir: Path) -> int | None:
+    # Read from Chroma's own SQLite file with plain sqlite3, read-only, never
+    # through a chromadb client: a client opened here would poison chromadb's
+    # per-path cache for the one ingest() opens next (see INGEST_MARKER).
+    db_path = chroma_dir / "chroma.sqlite3"
+    if not db_path.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                "SELECT dimension FROM collections WHERE name = ?",
+                (Config.CHROMA_COLLECTION_NAME,),
+            ).fetchone()
+    except sqlite3.Error:
+        logger.warning("Could not read the collection dimension from %s", db_path, exc_info=True)
+        return None
+    return row[0] if row and row[0] else None
+
+
+def embeddings_changed(chroma_dir: Path) -> bool:
+    """True if the index in `chroma_dir` was built by a different embedding
+    model than the one configured now, so it must be rebuilt before serving.
+
+    Checked at boot, not only inside ingest(): boot used to ingest only when
+    the rules changed or the index was missing, so switching the embedding
+    provider left the old index in place, and every search_rules call then
+    failed ("expecting embedding with dimension of 1024, got 768"; found on
+    practice, hidden by the agent falling back to other tools).
+
+    An index from before the signature file existed has no record of its
+    model. Rebuilding it blindly would take rules search down for minutes on
+    deploy, so this compares vector dimensions instead: a mismatch can't be
+    the same model, and a match adopts the current signature. (A same-size
+    model swap made before signatures existed can't be told apart; that is
+    the one case this can't catch.)"""
+    signature_path = chroma_dir / EMBEDDING_SIGNATURE_FILE
+    current = embedding_signature()
+    if signature_path.exists():
+        stored = signature_path.read_text(encoding="utf-8").strip()
+        if stored != current:
+            logger.warning("Index built with %r, configured %r: rebuilding.", stored, current)
+            return True
+        return False
+
+    stored_dimension = _stored_collection_dimension(chroma_dir)
+    current_dimension = len(build_embeddings().embed_query("dimension probe"))
+    if stored_dimension != current_dimension:
+        logger.warning(
+            "Index has no embedding signature and %s-dimension vectors; %s gives %d: rebuilding.",
+            stored_dimension,
+            current,
+            current_dimension,
+        )
+        return True
+    logger.info("Index has no embedding signature; dimensions match, recording %r.", current)
+    signature_path.write_text(current, encoding="utf-8")
+    return False
+
+
 class RulesIngestor:
-    def __init__(self):
+    def __init__(self) -> None:
         self.data_dir = Path(Config.PDF_PARSER_DIR)
         self.json_path = self.data_dir / Config.RULES_JSON_FILENAME
         self.chroma_dir = Path(Config.CHROMA_PERSIST_DIR)
@@ -125,8 +186,8 @@ class RulesIngestor:
         (self.chroma_dir / MANIFEST_FILE).write_text(json.dumps(manifest), encoding="utf-8")
 
     def _embed_batch(self, docs: list[Document]) -> list[list[float]]:
-        """Runs in a worker thread (see ingest()) -- pure computation/HTTP call
-        against Ollama, no shared mutable state, safe to run concurrently."""
+        """Runs in a worker thread (see ingest()) -- one HTTP call to the
+        embedding API, no shared mutable state, safe to run concurrently."""
         return self.embeddings.embed_documents([d.page_content for d in docs])
 
     def ingest(self, recreate: bool = False) -> Chroma | None:
@@ -139,24 +200,16 @@ class RulesIngestor:
         since there's no prior manifest to diff against.
 
         Embedding batches run concurrently, bounded by
-        Config.INGEST_CONCURRENCY (default: available CPU cores, capped at
-        8) instead of a fixed serial loop. Whether this actually speeds
-        anything up depends on where Ollama's bottleneck is: measured on a
-        4-core, CPU-only, no-GPU reference host, it made no measurable
-        difference (serial and concurrent landed within ~2% of each other,
-        with or without OLLAMA_NUM_PARALLEL raised on the Ollama side too)
-        -- the bottleneck there is raw CPU compute for the embedding model
-        itself, not request queueing. It's correct and harmless either way,
-        and should genuinely help on hardware where queueing/latency (not
-        raw compute) is the limiting factor -- more cores, GPU-backed
-        embeddings, or a remote/high-latency Ollama instance."""
+        Config.INGEST_CONCURRENCY, instead of a fixed serial loop: hosted
+        embeddings are latency-bound, so several requests in flight cut a
+        full rebuild's wall time."""
         signature_path = self.chroma_dir / EMBEDDING_SIGNATURE_FILE
         current_signature = embedding_signature()
         if not recreate and signature_path.exists():
             stored_signature = signature_path.read_text(encoding="utf-8").strip()
             if stored_signature != current_signature:
                 logger.warning(
-                    "Embedding provider changed (%r -> %r) -- forcing a full "
+                    "Embedding model changed (%r -> %r) -- forcing a full "
                     "re-embed instead of an incremental diff, since the existing "
                     "vectors are from a different embedding space and mixing "
                     "them with new ones would silently corrupt search results.",
@@ -164,6 +217,9 @@ class RulesIngestor:
                     current_signature,
                 )
                 recreate = True
+
+        if recreate or not self._load_manifest():
+            check_embedding_server()
 
         if recreate and self.chroma_dir.exists():
             logger.info("Clearing existing ChromaDB contents at %s", self.chroma_dir)
@@ -228,7 +284,7 @@ class RulesIngestor:
         doc_batches = [add_docs[i : i + batch_size] for i in range(0, len(add_docs), batch_size)]
         total_batches = len(doc_batches)
 
-        # Embedding (the expensive, Ollama-bound part) is safe to run
+        # Embedding (the slow, network-bound part) is safe to run
         # concurrently across batches -- each call is independent and
         # stateless. The actual Chroma writes stay serialized in this thread
         # below, since chromadb's SQLite-backed collection isn't meant to be
@@ -241,10 +297,16 @@ class RulesIngestor:
         )
         with ThreadPoolExecutor(max_workers=Config.INGEST_CONCURRENCY) as pool:
             embedded = pool.map(self._embed_batch, doc_batches)
-            for batch_num, (ids, docs, vectors) in enumerate(zip(id_batches, doc_batches, embedded), start=1):
+            batches = zip(id_batches, doc_batches, embedded)
+            for batch_num, (ids, docs, vectors) in enumerate(batches, start=1):
+                # chromadb's own stub for this internal API's `embeddings` param
+                # is narrower (numpy arrays) than what it actually accepts at
+                # runtime (a plain list[list[float]], exactly what
+                # Embeddings.embed_documents() returns) -- stub gap, not a real
+                # type mismatch.
                 vector_store._collection.add(
                     ids=ids,
-                    embeddings=vectors,
+                    embeddings=vectors,  # type: ignore[arg-type]
                     documents=[d.page_content for d in docs],
                     metadatas=[d.metadata for d in docs],
                 )
@@ -267,7 +329,7 @@ class RulesIngestor:
         return vector_store
 
 
-def main():
+def main() -> None:
     logging.basicConfig(level=getattr(logging, Config.LOG_LEVEL))
     RulesIngestor().ingest(recreate=True)
 

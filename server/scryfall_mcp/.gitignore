@@ -151,7 +151,6 @@ dist
 
 # AI assistant instructions
 AGENTS.md
-CLAUDE.md
 
 # Local editor/workspace files
 .vscode/

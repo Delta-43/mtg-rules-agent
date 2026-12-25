@@ -2,9 +2,7 @@
 import {
   ScryfallCard,
   ScryfallSearchResponse,
-  ScryfallSet,
   ScryfallError,
-  BulkDataInfo,
   ScryfallListResponse,
   ScryfallRuling,
 } from "../types/scryfall-api.js";
@@ -14,8 +12,6 @@ import { CacheService } from "./cache-service.js";
 import { mcpLogger } from "./logger.js";
 import { generateRequestId } from "../types/mcp-errors.js";
 import { EnvValidators } from "../utils/env-parser.js";
-import { filterSets } from "../utils/set-filters.js";
-import { iterateArrayStream } from "./bulk-json-stream.js";
 import { createSearchWindowCollector } from "./search-window.js";
 
 export interface CardLookupParams {
@@ -600,150 +596,6 @@ export class ScryfallClient {
 
     // Don't cache random cards as they should be different each time
     return this.makeRequest<ScryfallCard>(url.toString());
-  }
-
-  /**
-   * Gets all Magic sets
-   */
-  async getSets(params?: {
-    query?: string;
-    type?: string;
-    released_after?: string;
-    released_before?: string;
-    digital?: boolean;
-  }): Promise<ScryfallSet[]> {
-    const rawSetsKey = CacheService.createSetKey();
-
-    const cachedRaw = this.cache.getWithStats<{ data: ScryfallSet[] } | ScryfallSet[]>(rawSetsKey);
-    const cachedSets = cachedRaw
-      ? Array.isArray(cachedRaw) ? cachedRaw : cachedRaw.data
-      : undefined;
-    const allSets = cachedSets ?? (
-      await this.makeRequest<ScryfallListResponse<ScryfallSet>>(`${this.baseUrl}/sets`)
-    ).data;
-
-    if (!cachedRaw || Array.isArray(cachedRaw)) {
-      this.cache.setWithType(rawSetsKey, { data: allSets }, "set_data");
-    }
-
-    const filters = params ?? {};
-    if (Object.values(filters).every((value) => value === undefined)) {
-      return allSets;
-    }
-
-    const filteredKey = CacheService.createSetFilterKey(filters);
-    const cachedFiltered = this.cache.getWithStats<ScryfallSet[]>(filteredKey);
-    if (cachedFiltered) {
-      return cachedFiltered;
-    }
-
-    const filteredSets = filterSets(allSets, filters);
-    this.cache.setWithType(filteredKey, filteredSets, "set_data");
-    return filteredSets;
-  }
-
-  /**
-   * Gets bulk card data information
-   */
-  async getBulkDataInfo(): Promise<BulkDataInfo[]> {
-    const cacheKey = CacheService.createBulkKey("info");
-
-    // Check cache first
-    const cached = this.cache.getWithStats<{ data: BulkDataInfo[] }>(cacheKey);
-    if (cached) {
-      return cached.data;
-    }
-
-    const url = `${this.baseUrl}/bulk-data`;
-    const data = await this.makeRequest<ScryfallListResponse<BulkDataInfo>>(url);
-
-    // Cache bulk data info
-    this.cache.setWithType(cacheKey, data, "bulk_data");
-
-    return data.data;
-  }
-
-  /**
-   * Downloads bulk card data (doesn't count against rate limits)
-   */
-  async downloadBulkData(downloadUri: string): Promise<ScryfallCard[]> {
-    try {
-      const response = await this.fetchWithTimeout(
-        downloadUri,
-        { "User-Agent": this.userAgent },
-        async (bulkResponse) => {
-          if (bulkResponse.status >= 400) {
-            throw new ScryfallAPIError(
-              `Failed to download bulk data: HTTP ${bulkResponse.status}`,
-              bulkResponse.status
-            );
-          }
-
-          return (await bulkResponse.json()) as ScryfallCard[];
-        },
-        this.timeoutMs() * 2
-      );
-      return response;
-    } catch (error) {
-      throw new ScryfallAPIError(
-        `Bulk data download error: ${error instanceof Error ? error.message : "Unknown error"}`,
-        0,
-        (error instanceof Error && error.name === 'AbortError') ? "timeout" : "bulk_download_error"
-      );
-    }
-  }
-
-  /**
-   * Streams bulk card data (doesn't count against rate limits)
-   */
-  async *streamBulkData(downloadUri: string): AsyncGenerator<ScryfallCard> {
-    const controller = new AbortController();
-    let timeout: NodeJS.Timeout | undefined;
-    const armIdleTimeout = () => {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      timeout = setTimeout(() => controller.abort(), this.timeoutMs() * 2);
-    };
-
-    try {
-      armIdleTimeout();
-      const response = await fetch(downloadUri, {
-        headers: { "User-Agent": this.userAgent },
-        signal: controller.signal,
-      });
-
-      if (response.status >= 400 || !response.body) {
-        throw new ScryfallAPIError(
-          `Failed to download bulk data: HTTP ${response.status}`,
-          response.status
-        );
-      }
-
-      for await (const card of iterateArrayStream<ScryfallCard>(response.body)) {
-        if (timeout) {
-          clearTimeout(timeout);
-          timeout = undefined;
-        }
-        yield card;
-        armIdleTimeout();
-      }
-    } catch (error) {
-      if (error instanceof ScryfallAPIError) {
-        throw error;
-      }
-
-      throw new ScryfallAPIError(
-        `Bulk data download error: ${error instanceof Error ? error.message : "Unknown error"}`,
-        0,
-        (error instanceof Error && error.name === 'AbortError') ? "timeout" : "bulk_download_error"
-      );
-    } finally {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      controller.abort();
-    }
   }
 
   /**

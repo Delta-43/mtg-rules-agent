@@ -12,28 +12,27 @@ on:
     branches: [main]
 
 jobs:
-  compose-config:
+  # The whole stack with keyless test models: proves the wiring (real rules,
+  # index, tool call, verified citation), not the answers.
+  smoke-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LLM_MODEL: test/scripted
+      EMBEDDING_MODEL: test/hash
     steps:
       - uses: actions/checkout@v4
-
-      - name: Validate docker-compose.yml parses cleanly
-        # This exact check would have caught real past bugs: RATE_LIMIT_PER_MINUTE/
-        # DAILY_QUOTA_*/OPENROUTER_BASE_URL were documented as env-overridable but
-        # silently weren't under docker-compose, because the variable was never
-        # forwarded into a service's `environment:` block at all -- see CLAUDE.md.
-        run: docker compose config
-
-  compose-build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build the default (no-profile) stack via compose
-        # Exercises the actual compose orchestration itself (build args, contexts,
-        # service names) rather than standalone `docker build` per directory --
-        # those are covered individually in each module's own CI workflow.
-        run: docker compose build mtg-judge rules-mcp scryfall-mcp caddy
+      - run: docker compose --profile search config --quiet
+      - run: docker compose up -d --build --wait --wait-timeout 600
+      - name: Ask a question
+        run: |
+          curl -sS --fail-with-body http://localhost:8000/chat \
+            -H 'Content-Type: application/json' \
+            -d '{"query": "What happens during the untap step?", "conversation_id": "ci-1"}' \
+            | tee answer.json
+          python3 -c "import json; assert json.load(open('answer.json'))['sources']['rules']"
+      - if: failure()
+        run: docker compose logs --tail 100
 
   markdown-links:
     runs-on: ubuntu-latest
@@ -42,7 +41,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.14"
 
       - name: Check every relative markdown link resolves
         run: python3 scripts/check_markdown_links.py

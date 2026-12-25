@@ -45,12 +45,12 @@ describe("HTTP transport entrypoint", () => {
 
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name)).toContain("search_cards");
-    expect(tools.tools.map((tool) => tool.name)).toContain("suggest_mana_base");
+    expect(tools.tools.map((tool) => tool.name)).toContain("get_card_rulings");
 
     await transport.close();
   });
 
-  it("executes a representative tool over Streamable HTTP", async () => {
+  it("runs a tool over Streamable HTTP", async () => {
     const client = new Client({
       name: "scryfall-http-test-client",
       version: "1.0.0",
@@ -59,23 +59,11 @@ describe("HTTP transport entrypoint", () => {
 
     await client.connect(transport);
 
-    const result = await client.callTool({
-      name: "suggest_mana_base",
-      arguments: {
-        color_requirements: "WU",
-        deck_size: 60,
-        format: "modern",
-        strategy: "control",
-        budget: "moderate",
-      },
-    });
+    // A missing identifier is rejected before any request to Scryfall, so this
+    // exercises the whole transport and tool path without touching the network.
+    const result = await client.callTool({ name: "get_card", arguments: {} });
 
-    expect(result.isError).toBeFalsy();
-    expect(result.content[0].type).toBe("text");
-    if (result.content[0].type === "text") {
-      expect(result.content[0].text).toContain("**Mana Base Suggestion**");
-      expect(result.content[0].text).toContain("• Colors: WU");
-    }
+    expect(result.isError).toBe(true);
 
     await transport.close();
   });

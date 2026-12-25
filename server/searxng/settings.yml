@@ -1,15 +1,28 @@
 # Minimal SearXNG config for the mtg-judge web_search tool. Inherits SearXNG's
 # full default settings and only overrides what we need: enabling the JSON API
-# format (disabled by default upstream) and picking a curated engine list.
+# format (disabled by default upstream) and keeping only a curated engine list.
 #
 # This instance is internal-network-only (no host port published in
 # docker-compose.yml) -- only the mtg-judge backend talks to it -- so the
 # public-abuse concerns that usually motivate keeping JSON disabled don't apply
 # here. Do not expose this service's port directly to the internet.
-use_default_settings: true
+use_default_settings:
+  engines:
+    # Only these engines load; every other upstream engine is dropped, so an
+    # upstream default flipping on can't add noise to the agent's top results.
+    # An engine named here that doesn't exist in this SearXNG version is
+    # silently ignored: check the log after a version bump.
+    keep_only:
+      - yahoo
+      - yandex
+      - google cse
+      - duckduckgo
 
 general:
   instance_name: "mtg-judge-searxng (internal)"
+  # Sent to the engines that ask who is calling (Wikipedia, Wikidata,
+  # OpenStreetMap). Since SearXNG 2026.11.12 they don't load without it.
+  contact_url: "https://github.com/Delta-43/mtg-rules-agent"
 
 search:
   safe_search: 0
@@ -19,22 +32,29 @@ search:
     - json
 
 server:
-  # Random secret, generated for this deployment. Regenerate your own with
-  # `openssl rand -hex 32` before any deployment beyond local testing.
-  secret_key: "3deb6ad318311eb56f7bcb6ce87602317b2be2c157e7cdc325fb97b049d6236b"
+  # No secret_key here: this file is in git. It comes from the
+  # SEARXNG_SECRET env var (docker-compose.yml), one per space.
   limiter: false
   image_proxy: false
 
-# Curated engine list for judge-verdict / forum-discussion style queries.
-# Reddit coverage is best-effort -- SearXNG's reddit engine and Google/Bing's own
-# indexing of reddit.com are both prone to rate-limiting from a single
-# self-hosted outbound IP over time.
+# Engine choice (scored 2026-12-09 and 2026-12-14 on Magic rulings queries:
+# share of the top 5 results from Magic sources). Yahoo and Yandex return
+# Gatherer, Scryfall, MTG Salvation's rulings archive and Stack Exchange, but
+# are off upstream by default, so they're turned on here. "google cse" scrapes
+# Google's search element (blackle.com's public cx), not the Custom Search
+# JSON API that Google shuts down on 2027-01-01. DuckDuckGo works from some
+# IPs and serves a CAPTCHA to others: kept, it costs nothing when it
+# fails. Left out: google (access denied), bing (unrelated regional pages),
+# brave (cloaked result URLs), qwant (denied), wikipedia/wikidata (no rulings).
+# Reddit threads only arrive through these engines' own indexing of
+# reddit.com: SearXNG removed its reddit engine on 2026-07-30.
+# Yahoo and Yandex carry double weight: alone they put 41 of 50 top-5 results
+# on Magic sites, against 32 for the old google/bing/ddg mix. google cse and
+# DuckDuckGo stay as a lower-weight fallback in case either of them blocks us.
 engines:
-  - name: google
+  - name: yahoo
     disabled: false
-  - name: bing
+    weight: 2
+  - name: yandex
     disabled: false
-  - name: duckduckgo
-    disabled: false
-  - name: reddit
-    disabled: false
+    weight: 2

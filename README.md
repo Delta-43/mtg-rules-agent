@@ -17,200 +17,149 @@
   <a href="https://github.com/Delta-43/mtg-rules-agent/actions/workflows/server-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Delta-43/mtg-rules-agent/server-ci.yml?branch=main&label=server" alt="server CI"></a>
   <a href="https://github.com/Delta-43/mtg-rules-agent/actions/workflows/scryfall-mcp-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Delta-43/mtg-rules-agent/scryfall-mcp-ci.yml?branch=main&label=scryfall-mcp" alt="scryfall-mcp CI"></a>
   <a href="https://github.com/Delta-43/mtg-rules-agent/actions/workflows/compose-validate.yml"><img src="https://img.shields.io/github/actions/workflow/status/Delta-43/mtg-rules-agent/compose-validate.yml?branch=main&label=package" alt="package CI"></a>
-  <a href="https://github.com/Delta-43/mtg-rules-agent/actions/workflows/beginner-setup-smoke-test.yml"><img src="https://img.shields.io/github/actions/workflow/status/Delta-43/mtg-rules-agent/beginner-setup-smoke-test.yml?branch=main&label=setup" alt="setup smoke test"></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white" alt="Python 3.11">
+  <img src="https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white" alt="Python 3.14">
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.8">
   <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose">
 </p>
 
 <p align="center">
   <a href="#-what-it-does">What it does</a> •
-  <a href="#-architecture">Architecture</a> •
-  <a href="#-project-status">Project Status</a> •
   <a href="#-quick-start">Quick Start</a> •
-  <a href="#-tech-stack">Tech Stack</a> •
+  <a href="#-choose-your-models">Models</a> •
+  <a href="#-use-it">Use it</a> •
+  <a href="#-architecture">Architecture</a> •
   <a href="#-documentation">Documentation</a>
 </p>
 
-> [!TIP]
-> This repo ships no frontend — build your own client (web, Discord,
-> Telegram, CLI, whatever) against `/chat`/`/chat/stream`, or start with
-> [`scripts/chat_cli.py`](scripts/chat_cli.py) to try it from a terminal
-> first.
+A rules judge you host yourself, for you and your friends. It is a server only:
+use the small test page, the command line, or
+[connect a chat app](docs/CONNECT_A_CHAT_APP.md) such as Discord or Telegram.
 
----
+## ✨ What it does
 
-## 🧠 What it does
+- Answers from the current **Comprehensive Rules**, which it downloads, indexes and keeps up to date.
+- Reads **card text and official rulings** live from Scryfall.
+- **Checks every rule number** in an answer against the rules, and marks any it can't confirm.
+- Remembers the last few questions of each conversation.
+- Runs on **any OpenAI-compatible model**, local or hosted.
+- Optional: **web search**, and a small **classifier** model that turns away off-topic questions.
 
-MTG Azor answers Magic: The Gathering rules questions the way a real judge
-would: by looking things up, not guessing from memory. A tool-calling
-agent (not a fixed if/elif pipeline) decides for itself which of the
-Comprehensive Rules, live Scryfall card data, official rulings, or the
-open web it needs to check — then **every answer ends in a citation
-block**, verified against the real tool results it just fetched, not just
-requested by prompt.
-
-This repo is the **reply server only** — a self-hostable backend you talk
-to over HTTP (`/chat`, `/chat/stream`). It ships no fixed frontend: bring
-your own client (a web app, a Discord/Telegram bot, a CLI, whatever) and
-point it at the API.
-
-- ⚖️ **Grounded answers** — rule numbers, official rulings, and source
-  links are added only after being independently verified; nothing is
-  cited from the model's memory.
-- 🃏 **Live card data** — oracle text, legality, pricing, and rulings via
-  a native Scryfall integration, always current.
-- 🔍 **Falls back to the open web** — only for genuinely contested or
-  ambiguous interactions the rules/rulings can't resolve on their own.
-- 🔌 **Just an API** — no bundled frontend to fight; a plain `POST /chat`
-  works from curl, a Discord bot, a Telegram bot, or your own web app.
-- 🏠 **Self-hosted or public** — runs entirely on your own hardware with
-  local models, or points at hosted LLM/embedding providers for a public
-  deployment. One codebase, either way.
-
-## 🏗️ Architecture
-
-```mermaid
-%%{init: {"themeVariables": {"fontSize": "12px"}, "flowchart": {"useMaxWidth": true, "padding": 10, "nodeSpacing": 15, "rankSpacing": 30}}}%%
-flowchart LR
-    Client["📡 Your client"] --> Caddy["🔀 Caddy (optional)"]
-    Caddy --> API["⚡ FastAPI"]
-    API --> Agent["🧭 Tool-Calling Agent"]
-    Agent --> LLM[("🧠 LLM")]
-    Agent --> Rules["📖 rules-mcp"]
-    Agent --> Scryfall["🃏 scryfall-mcp"]
-    Agent --> Search["🌐 web_search"]
-```
-
-Every box above is a real, independently-runnable module —
-`server/app_api/`, `server/llm_agent/`, `server/rules_mcp/`,
-`server/scryfall_mcp/`, respectively. See
-[Project Structure](#-project-structure) and
-[`docs/DESCRIPTION.md`](docs/DESCRIPTION.md) for the full picture.
-
-## 📊 Project Status
-
-The agent, both MCP servers, and tiered auth/rate-limiting have all been
-verified end-to-end against a real running deployment — see
-[`server/STATUS.md`](server/STATUS.md) for the full current-status
-breakdown (what's live, what's still scaffolding, what's left).
+Answers are only as good as the model you choose. Check anything that matters with a judge.
 
 ## 🚀 Quick Start
+
+You need [Docker](https://docs.docker.com/get-docker/) with Compose, and a model (see below).
 
 ```bash
 git clone https://github.com/Delta-43/mtg-rules-agent.git
 cd mtg-rules-agent
-./setup.sh      # interactive: pick chat/embedding provider, deployment shape
-./run_bot.sh    # (dev-only shape) docker compose up rules-mcp/scryfall-mcp/searxng, then host uvicorn
+./setup.sh                      # asks a few questions, writes .env
+docker compose up -d --build
 ```
 
-`./setup.sh` asks a few questions the first time you run it — local Ollama or
-hosted OpenRouter for chat, same for embeddings, and whether you want a local
-dev setup only or the full Caddy-fronted deployment — then writes the
-answers to a local `.env` file (never to a file this repo tracks). Run it
-non-interactively with `./setup.sh --yes` to skip the prompts and keep
-whatever's already configured (defaults to fully local on a first run).
-Switching providers later is just editing `.env` and restarting; see
-`docs/DESCRIPTION.md`'s environment variable reference for every setting.
+The first start downloads and indexes the rules, which takes a few minutes. Then
+open <http://localhost:8000>, or run `./scripts/chat_cli.py` (it needs Python and `requests`).
+
+**`.env` is the only settings file.** Run `./setup.sh` again or edit it by hand
+([`.env.example`](.env.example) explains every setting), then `docker compose up -d`.
+
+## 🧠 Choose your models
+
+There are three, each set by name. Each can run on its own server; by default they
+all use the chat model's.
+
+| Model | Settings | What it needs |
+|---|---|---|
+| **Chat** (required) | `LLM_MODEL`, `LLM_BASE_URL`, `LLM_API_KEY` | Tool calling, and a context of 16k tokens or more |
+| **Embedding** (required) | `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY` | An `/embeddings` endpoint. Changing it rebuilds the index |
+| **Classifier** (optional) | `CLASSIFIER_MODEL`, `CLASSIFIER_BASE_URL`, `CLASSIFIER_API_KEY` | Any small chat model, or `typesafe/jev-1.14` on OpenRouter |
+
+You can mix them: for example a hosted chat model with a local classifier and local embeddings.
+
+### Ollama
+
+Containers reach Ollama over the network, and its default context is too small for the
+rules this judge loads. Start it with both settings:
 
 ```bash
-curl -X POST http://localhost:8000/chat -H "Content-Type: application/json" \
-  -d '{"query": "What happens during the untap step?"}'
+OLLAMA_HOST=0.0.0.0 OLLAMA_CONTEXT_LENGTH=16384 ollama serve
 ```
 
-Or skip curl and talk to it interactively from a terminal:
+If Ollama runs as a systemd service, set the same two with `sudo systemctl edit ollama`.
+`0.0.0.0` also opens Ollama to your network, so keep its port behind your firewall
+(and allow Docker's networks through it). Pull your models, then:
+
+```ini
+LLM_BASE_URL=http://host.docker.internal:11434/v1
+LLM_MODEL=<a model with tool calling>
+EMBEDDING_MODEL=mxbai-embed-large
+CLASSIFIER_MODEL=<a small model, or blank>
+```
+
+Gemma 4 E4B is a good place to start: it fits an 8 GB graphics card and answers in a few
+seconds, but still gets some harder rules questions wrong.
+
+On a slow machine, raise `LLM_TIMEOUT_SECONDS`, `TURN_DEADLINE_SECONDS` and
+`CLASSIFIER_TIMEOUT_SECONDS`. `LLM_REASONING_EFFORT=none` stops
+a thinking model from thinking first. Without a graphics card, expect answers to take minutes, and
+leave the classifier off: it can add 10 seconds or more to each question.
+
+### OpenRouter
+
+```ini
+LLM_BASE_URL=https://openrouter.ai/api/v1
+LLM_API_KEY=<your key>
+LLM_MODEL=anthropic/claude-haiku-5.5
+EMBEDDING_MODEL=baai/bge-base-en-v1.5
+CLASSIFIER_MODEL=typesafe/jev-1.14
+```
+
+By default only hosts that keep no data are used. `:free` models have none, so they
+need `OPENROUTER_ZERO_RETENTION=false`.
+
+## 💬 Use it
 
 ```bash
-./scripts/chat_cli.py
+curl http://localhost:8000/chat -H 'Content-Type: application/json' \
+  -d '{"query": "What happens during the untap step?", "conversation_id": "me"}'
 ```
 
-A small reference client (streams tokens live, keeps the conversation going
-across turns, prints citations) for trying the server out before building
-your own client against the API — see `scripts/chat_cli.py --help`.
+Send the same `conversation_id` to ask a follow-up. Streaming, plain text, message
+splitting and errors are in the [API reference](docs/API.md).
 
-Want everything in Docker instead of the host+Docker hybrid above?
-`docker compose up -d --build mtg-judge rules-mcp scryfall-mcp searxng`,
-then hit `http://localhost:8000` directly (its own dev test UI at `/`,
-plus `/chat`, `/chat/stream`, `/health`, `/metrics`). Add `caddy` to that
-list for a reverse-proxy front door (real domain/TLS) — see
-`docs/DESCRIPTION.md`'s deployment section.
+Only this machine can reach the server by default. To open it up, set `BIND_ADDRESS`
+and an `API_KEY`; it refuses to start with one and not the other. There are no usage limits:
+anyone with the key spends your model credit.
 
-For the full Docker deployment, environment variables, troubleshooting,
-and the complete API reference, see
-**[`docs/DESCRIPTION.md`](docs/DESCRIPTION.md)**.
+## 🏗 Architecture
 
-## 🧰 Tech Stack
-
-<table>
-<tr>
-<td><strong>Backend</strong></td>
-<td>
-<img src="https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white" alt="Python">
-<img src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white" alt="FastAPI">
-<img src="https://img.shields.io/badge/LangChain-1C3C3C?logo=langchain&logoColor=white" alt="LangChain">
-<img src="https://img.shields.io/badge/LangGraph-1C3C3C" alt="LangGraph">
-<img src="https://img.shields.io/badge/ChromaDB-FF6F61" alt="ChromaDB">
-<img src="https://img.shields.io/badge/Ollama-000000?logo=ollama&logoColor=white" alt="Ollama">
-</td>
-</tr>
-<tr>
-<td><strong>Card Data Service</strong></td>
-<td>
-<img src="https://img.shields.io/badge/Node.js-20-339933?logo=node.js&logoColor=white" alt="Node.js 20">
-<img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.8">
-<img src="https://img.shields.io/badge/Vitest-6E9F18?logo=vitest&logoColor=white" alt="Vitest">
-</td>
-</tr>
-<tr>
-<td><strong>Data Sources</strong></td>
-<td>
-<img src="https://img.shields.io/badge/Scryfall%20API-000000" alt="Scryfall API">
-<img src="https://img.shields.io/badge/MTG%20Comprehensive%20Rules-000000" alt="MTG Comprehensive Rules">
-<img src="https://img.shields.io/badge/SearXNG-3050FF" alt="SearXNG">
-</td>
-</tr>
-<tr>
-<td><strong>Infra & Deployment</strong></td>
-<td>
-<img src="https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white" alt="Docker">
-<img src="https://img.shields.io/badge/Caddy-1F88C0?logo=caddy&logoColor=white" alt="Caddy">
-</td>
-</tr>
-</table>
-
-## 📁 Project Structure
-
-```
-mtg-rules-agent/
-├── server/            # Backend: FastAPI, the agent, rules-mcp, scryfall-mcp
-├── scripts/           # chat_cli.py (interactive test client), run_ollama.sh
-├── assets/            # Brand images used by this README
-├── docs/              # Architecture reference (docs/DESCRIPTION.md)
-└── docker-compose.yml # Full stack + an optional reverse proxy (caddy)
+```text
+your client ──> mtg-judge (FastAPI + LangChain agent) ──> your models
+                   ├── rules-mcp      Comprehensive Rules: search, exact lookup
+                   ├── scryfall-mcp   cards, rulings
+                   └── searxng        web search (optional)
 ```
 
-`server/` has its own `README.md` (setup/run detail) and `STATUS.md`
-(current status, features, what's left); start with
-[`docs/DESCRIPTION.md`](docs/DESCRIPTION.md) for the full cross-cutting
-picture.
+More in [`docs/DESCRIPTION.md`](docs/DESCRIPTION.md).
 
 ## 📚 Documentation
 
 | Document | What's in it |
 |---|---|
-| [`docs/DESCRIPTION.md`](docs/DESCRIPTION.md) | Full architecture, configuration, deployment, API reference, troubleshooting |
-| [`CLAUDE.md`](CLAUDE.md) | Deep implementation notes — the non-obvious "why" behind the code |
-| [`server/README.md`](server/README.md) | Backend setup & run instructions |
-| [`server/STATUS.md`](server/STATUS.md) | Backend's current status, features, and what's left |
+| [`docs/API.md`](docs/API.md) | Every endpoint, field, event and error |
+| [`docs/CONNECT_A_CHAT_APP.md`](docs/CONNECT_A_CHAT_APP.md) | Discord and Telegram examples |
+| [`docs/DESCRIPTION.md`](docs/DESCRIPTION.md) | How it works, and troubleshooting |
+| [`docs/UPGRADING.md`](docs/UPGRADING.md) | Moving from version 1 |
+| [`server/README.md`](server/README.md) | Development and tests |
+| [`server/STATUS.md`](server/STATUS.md) | What works, and what's left |
 
 ## 🤝 Contributing
 
-See [`.github/CODEOWNERS`](.github/CODEOWNERS) for who reviews what.
-Start with [`server/README.md`](server/README.md), then
-[`docs/DESCRIPTION.md`](docs/DESCRIPTION.md) for how it fits together.
+Start with [`server/README.md`](server/README.md). [`CLAUDE.md`](CLAUDE.md) holds the
+reasons behind the less obvious code.
 
 ## 📄 License
 
