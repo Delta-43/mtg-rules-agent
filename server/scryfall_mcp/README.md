@@ -48,13 +48,13 @@ Or standalone:
 
 ```bash
 docker build -t mtg-scryfall-mcp .
-docker run -p 3000:3000 mtg-scryfall-mcp
+docker run -p 127.0.0.1:3000:3000 -e HTTP_HOST=0.0.0.0 mtg-scryfall-mcp
 ```
 
 ## Local development
 
 ```bash
-npm install
+npm ci
 npx tsc --noEmit                                    # typecheck
 npx vitest run                                      # full suite -- needs network for the live rulings test
 npx vitest run tests/get-card-rulings.live.test.ts  # just the real-API rulings tests
