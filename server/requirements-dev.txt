@@ -1,4 +1,4 @@
 # Tests and scripts/ask_judge.py. Not in the image. Install it separately from
 # requirements.txt: pip refuses to mix locked and unlocked packages.
-pytest>=8.0.0
+pytest>=9.2.0
 PyYAML>=6.0.1
