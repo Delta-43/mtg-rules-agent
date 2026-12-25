@@ -1,7 +1,7 @@
 # Moving from version 1
 
 Version 2 is for one person hosting on their own server. Start with a fresh `.env`:
-move the old one aside, run `./setup.sh`, then `docker compose up -d --build --remove-orphans`.
+move the old one aside, run `./setup.sh`, then `docker compose up -d --remove-orphans`.
 The rules index is rebuilt once. Old conversations are not carried over.
 
 | Version 1 | Version 2 |

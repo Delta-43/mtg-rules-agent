@@ -21,7 +21,7 @@ metrics and multi-user features were removed in version 2 on purpose.
 
 ```bash
 ./setup.sh                                  # writes .env
-docker compose up -d --build
+docker compose up -d --build                # your code; without --build it runs the published images
 python -m pytest server/tests/              # API and agent
 (cd server && python -m pytest rules_mcp/tests/)
 (cd server/scryfall_mcp && npm test)

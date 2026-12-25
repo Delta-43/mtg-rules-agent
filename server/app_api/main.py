@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="MTG rules judge",
     description="Answers Magic: The Gathering rules questions, with verified citations.",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
