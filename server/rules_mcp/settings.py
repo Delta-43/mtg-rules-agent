@@ -3,14 +3,14 @@ import os
 
 def _bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
-    if value is None:
+    if not value:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _int(name: str, default: int) -> int:
     value = os.getenv(name)
-    return int(value) if value is not None else default
+    return int(value) if value else default
 
 
 class Settings:
@@ -20,24 +20,17 @@ class Settings:
     `core_config`) so this package can be lifted into its own repo unchanged.
     """
 
-    OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "mxbai-embed-large")
-
-    # Pluggable embedding provider, mirroring llm_agent/llm_provider.py's
-    # local/hosted split for chat -- "local" (default) uses the dedicated
-    # Ollama instance above; "hosted" uses OpenRouter's OpenAI-compatible
-    # /embeddings endpoint. Exists for slower/low-core-count machines where
-    # local embedding compute is the actual bottleneck (measured: raising
-    # concurrency alone doesn't help there -- see CLAUDE.md).
-    EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "local")
-    # Deliberately a *separate* var/key from the main backend's
-    # OPENROUTER_API_KEY (core_config/settings.py) -- chat and embeddings
-    # are different containers hitting different OpenRouter models, and
-    # keeping the keys distinct lets them be tracked/rotated/rate-limited
-    # independently on OpenRouter's side rather than sharing one key's quota.
-    OPENROUTER_EMBEDDING_API_KEY = os.getenv("OPENROUTER_EMBEDDING_API_KEY")
-    OPENROUTER_EMBEDDING_MODEL = os.getenv("OPENROUTER_EMBEDDING_MODEL", "baai/bge-m3")
-    OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+    # Any OpenAI-compatible /embeddings endpoint (Ollama's is http://host:11434/v1).
+    # "test/hash" is CI's keyless stand-in (embeddings.py).
+    # Blank means the chat model's server; its key goes to that server only.
+    _LLM_BASE_URL = os.getenv("LLM_BASE_URL") or ""
+    EMBEDDING_BASE_URL = os.getenv("EMBEDDING_BASE_URL") or _LLM_BASE_URL
+    EMBEDDING_API_KEY = os.getenv("EMBEDDING_API_KEY") or (
+        os.getenv("LLM_API_KEY") or "" if EMBEDDING_BASE_URL == _LLM_BASE_URL else ""
+    )
+    EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL") or ""
+    # OpenRouter only: route to hosts that keep and train on nothing.
+    OPENROUTER_ZERO_RETENTION = _bool("OPENROUTER_ZERO_RETENTION", True)
 
     PDF_PARSER_DIR = os.getenv("PDF_PARSER_DIR", "./data/pdf_parser")
     CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "./data/chroma")
@@ -47,6 +40,8 @@ class Settings:
     RULES_JSON_FILENAME = os.getenv(
         "RULES_JSON_FILENAME", "MagicCompRule_parsed_hierarchical.json"
     )
+    # The Glossary as a term index (glossary.py), written beside the rules JSON.
+    GLOSSARY_JSON_FILENAME = os.getenv("GLOSSARY_JSON_FILENAME", "MagicCompRules_glossary.json")
 
     MTG_RULES_URL = os.getenv(
         "MTG_RULES_URL",
@@ -66,10 +61,9 @@ class Settings:
     # instead of requiring a host-side setup step.
     REFRESH_ON_BOOT = _bool("REFRESH_ON_BOOT", True)
 
-    # How many embedding batches ingest() sends to Ollama concurrently.
-    # Defaults to available CPU cores (capped at 8 -- most Ollama setups
-    # serialize inference per request unless OLLAMA_NUM_PARALLEL raises that,
-    # so throwing more than a handful of concurrent requests at it usually
-    # just queues them without extra benefit). Override directly if you know
-    # your Ollama instance handles more, or fewer, concurrency well.
+    # Hours between checks for a newer rules PDF while running (0 = off).
+    REFRESH_INTERVAL_HOURS = _int("REFRESH_INTERVAL_HOURS", 24)
+
+    # Embedding batches ingest() sends at once. Helps when each call waits on a
+    # network; past ~8, hosted servers' "busy" retries eat the gain.
     INGEST_CONCURRENCY = _int("INGEST_CONCURRENCY", min(os.cpu_count() or 2, 8))

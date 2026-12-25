@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { 
   MCPError, 
   ToolExecutionError, 
@@ -14,7 +14,6 @@ import {
   ValidationError 
 } from '../src/types/mcp-types.js';
 import { 
-  mcpLogger, 
   ErrorMonitor, 
   measureTimeWithMonitoring 
 } from '../src/services/logger.js';

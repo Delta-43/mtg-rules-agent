@@ -1,5 +1,5 @@
-import { ScryfallCard, ScryfallSet, ScryfallSearchResponse, ScryfallRuling, Legalities } from '../types/scryfall-api.js';
-import { FormattedCard, FormattedSearchResult, FormattedSet } from '../types/mcp-types.js';
+import { ScryfallCard, ScryfallSearchResponse, ScryfallRuling, Legalities } from '../types/scryfall-api.js';
+import { FormattedCard, FormattedSearchResult } from '../types/mcp-types.js';
 
 /**
  * Formats a Scryfall card for MCP response
@@ -29,7 +29,11 @@ export function formatCard(card: ScryfallCard, includeImage = true, face?: CardF
   
   return {
     name,
-    mana_cost: mainFace.mana_cost || card.mana_cost,
+    mana_cost: selectedFace ? selectedFace.mana_cost : wholeCardManaCost(card),
+    // Scryfall's cmc is the whole card's mana value outside the stack (a
+    // split card or Room adds both halves). A single face has no own value
+    // in the API, so none is given for one.
+    mana_value: selectedFace ? undefined : card.cmc,
     type_line: mainFace.type_line || card.type_line,
     oracle_text: formatOracleText(card, selectedFace),
     power: mainFace.power || card.power,
@@ -52,7 +56,22 @@ export function formatCard(card: ScryfallCard, includeImage = true, face?: CardF
 }
 
 /**
- * Formats oracle text for multi-faced cards
+ * Every face's mana cost. Showing only the first face's once made the judge
+ * call Unholy Annex // Ritual Chamber ({2}{B} // {3}{B}{B}) mana value 3.
+ * Split cards and Rooms carry the joined cost at card level; other
+ * multi-faced cards only per face (a transformed back face has none).
+ */
+function wholeCardManaCost(card: ScryfallCard): string | undefined {
+  if (card.mana_cost) {
+    return card.mana_cost;
+  }
+  const costs = (card.card_faces || []).map(face => face.mana_cost).filter(Boolean);
+  return costs.length ? costs.join(' // ') : undefined;
+}
+
+/**
+ * Formats oracle text for multi-faced cards. Each face is labelled with its
+ * own name and cost: a Room's doors aren't a "front" and a "back".
  */
 function formatOracleText(
   card: ScryfallCard,
@@ -65,8 +84,9 @@ function formatOracleText(
   if (card.card_faces && card.card_faces.length > 0) {
     return card.card_faces
       .map((face, index) => {
-        const faceLabel = index === 0 ? 'Front' : 'Back';
-        return `${faceLabel}: ${face.oracle_text || '(No text)'}`;
+        const label = face.name || (index === 0 ? 'Front' : 'Back');
+        const cost = face.mana_cost ? ` (${face.mana_cost})` : '';
+        return `${label}${cost}: ${face.oracle_text || '(No text)'}`;
       })
       .join('\n\n');
   }
@@ -224,6 +244,10 @@ export function formatCardDetails(card: ScryfallCard, includeImage = true, face?
   if (formatted.mana_cost) {
     result += `**Mana Cost:** ${formatted.mana_cost}\n`;
   }
+
+  if (formatted.mana_value !== undefined) {
+    result += `**Mana Value:** ${formatted.mana_value}\n`;
+  }
   
   result += `**Type:** ${formatted.type_line}\n`;
   
@@ -287,73 +311,3 @@ export function formatCardRulings(card: ScryfallCard, rulings: ScryfallRuling[])
   return `Official rulings for ${card.name}:\n${lines.join('\n')}`;
 }
 
-/**
- * Formats a Scryfall set for MCP response
- */
-export function formatSet(set: ScryfallSet): FormattedSet {
-  return {
-    name: set.name,
-    code: set.code,
-    type: set.set_type,
-    released_at: set.released_at,
-    card_count: set.card_count,
-    digital: set.digital,
-    icon_url: set.icon_svg_uri
-  };
-}
-
-/**
- * Formats sets for text display
- */
-export function formatSetsAsText(sets: ScryfallSet[]): string {
-  if (sets.length === 0) {
-    return 'No sets found.';
-  }
-  
-  let result = `Found ${sets.length} set${sets.length !== 1 ? 's' : ''}:\n\n`;
-  
-  sets.forEach((set, index) => {
-    result += `${index + 1}. **${set.name}** (${set.code.toUpperCase()})\n`;
-    result += `   Type: ${set.set_type}`;
-    
-    if (set.released_at) {
-      result += ` | Released: ${set.released_at}`;
-    }
-    
-    result += ` | Cards: ${set.card_count}`;
-    
-    if (set.digital) {
-      result += ' | Digital';
-    }
-    
-    result += '\n\n';
-  });
-  
-  return result;
-}
-
-/**
- * Formats card prices for display
- */
-export function formatCardPrices(card: ScryfallCard, currency = 'usd'): string {
-  let result = `# Prices for ${card.name}\n\n`;
-  
-  const prices = card.prices;
-  
-  if (currency === 'usd') {
-    if (prices.usd) result += `**Paper:** $${prices.usd}\n`;
-    if (prices.usd_foil) result += `**Foil:** $${prices.usd_foil}\n`;
-    if (prices.usd_etched) result += `**Etched:** $${prices.usd_etched}\n`;
-  } else if (currency === 'eur') {
-    if (prices.eur) result += `**Paper:** €${prices.eur}\n`;
-    if (prices.eur_foil) result += `**Foil:** €${prices.eur_foil}\n`;
-  } else if (currency === 'tix') {
-    if (prices.tix) result += `**MTGO:** ${prices.tix} tix\n`;
-  }
-  
-  if (result === `# Prices for ${card.name}\n\n`) {
-    result += 'No price data available for this currency.';
-  }
-  
-  return result;
-}

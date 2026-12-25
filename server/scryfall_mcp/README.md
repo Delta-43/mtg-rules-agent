@@ -1,9 +1,9 @@
 # scryfall-mcp
 
 A local fork of [bmurdock/scryfall-mcp](https://github.com/bmurdock/scryfall-mcp)
-(MIT, vendored at commit `fd585a0`), providing 16 Scryfall-backed Model Context
-Protocol (MCP) tools for Magic: The Gathering card lookup, pricing, legality,
-deckbuilding, and official rulings.
+(MIT, vendored at commit `fd585a0`), providing the three Scryfall-backed Model
+Context Protocol (MCP) tools a rules judge needs: `search_cards`, `get_card` and
+`get_card_rulings`.
 
 The actual TypeScript source lives here (`src/`), checked into this repo
 directly -- not a git submodule, and not built from a live remote clone at
@@ -14,24 +14,27 @@ different here.
 
 ## What's been changed from upstream
 
-- **`get_card_rulings`** (`src/tools/get-card-rulings.ts`): a 16th tool, added
-  locally, calling the real
+- **`get_card_rulings`** (`src/tools/get-card-rulings.ts`): added locally,
+  calling the real
   [Scryfall Rulings API](https://scryfall.com/docs/api/rulings). Resolves a
   card the same way `get_card` does (name, set/collector-number, or Scryfall
   ID -- `ScryfallClient.getCard()`), then fetches its `rulings_uri`
   (`ScryfallClient.getCardRulings()`, added to `src/services/scryfall-client.ts`).
-  This is the one gap upstream's tool set had; everything else here is
-  unmodified upstream code.
+  This is the one gap upstream's tool set had.
+- **Trimmed to what the agent uses** (2026-11): upstream's deck-building, price,
+  set and random-card tools, its natural-language query builder, the MCP
+  resources and prompts, the bulk-data client and the stdio entry point are
+  gone. Every tool listed here is sent to the model on every LLM call, so
+  anything added must earn its place.
 - Test coverage in two places: name/description and input-validation checks
-  in `tests/tools.test.ts` (mocked, alongside every other tool there), plus
+  in `tests/tools.test.ts` (mocked), plus
   `tests/get-card-rulings.live.test.ts` -- real HTTP calls against
   `api.scryfall.com`, no mocked client or invented ruling text, for
   everything that actually depends on real ruling data. Needs network access
   and is slower than the rest of the suite; that's an intentional trade-off
   for this one tool, not the house style for the whole suite.
 
-If you pull a newer upstream commit in, diff `src/` against it and re-apply
-the tool addition above -- there's no automated sync mechanism.
+There is no automated sync with upstream: treat this as our own code.
 
 ## Build and Run
 

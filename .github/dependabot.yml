@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /server/scryfall_mcp
+    schedule: {interval: monthly}
+    groups: {npm: {patterns: ["*"]}}
+  - package-ecosystem: pip
+    directories: [/server, /server/rules_mcp]
+    schedule: {interval: monthly}
+    groups: {python: {patterns: ["*"]}}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}

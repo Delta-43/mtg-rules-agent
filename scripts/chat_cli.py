@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Interactive terminal client for testing a self-hosted MTG Azor deployment.
 
-This is a reference/testing client, not a production one -- it exists so
-someone who just ran ./setup.sh && ./run_bot.sh can try the API from a
-terminal without writing any code of their own. Build your own client
-(web, Discord, Telegram, whatever) against /chat and /chat/stream for real
-end-user access; see docs/DESCRIPTION.md's API reference.
+For trying the server without writing any code. To use it from Discord,
+Telegram or your own client, see docs/CONNECT_A_CHAT_APP.md and docs/API.md.
 
 Usage:
     ./scripts/chat_cli.py
@@ -13,8 +10,7 @@ Usage:
     ./scripts/chat_cli.py --no-stream
 
 Talks to /chat/stream (SSE) by default; --no-stream uses the plain /chat
-endpoint instead. Only dependency is `requests`, already in
-server/requirements.txt and installed into .venv by setup.sh.
+endpoint instead. Its only dependency is `requests`.
 """
 
 import argparse
@@ -99,6 +95,9 @@ def send_streaming(base_url, headers, query, conversation_id):
         for event, data in iter_sse_events(resp):
             if event == "token":
                 print(json.loads(data)["text"], end="", flush=True)
+            elif event == "replace":
+                # The final wording, when a check changed what was streamed.
+                print(f"\n\n[corrected answer]\n{json.loads(data)['text']}", end="")
             elif event == "sources":
                 sources = json.loads(data)
             elif event == "error":
@@ -128,13 +127,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--url",
-        default=os.environ.get("MTG_AZOR_URL", DEFAULT_URL),
-        help=f"Base URL of the running mtg-judge API (default: {DEFAULT_URL}, or $MTG_AZOR_URL)",
+        default=os.environ.get("MTG_JUDGE_URL", DEFAULT_URL),
+        help=f"Base URL of the running mtg-judge API (default: {DEFAULT_URL}, or $MTG_JUDGE_URL)",
     )
     parser.add_argument(
         "--api-key",
-        default=os.environ.get("MTG_AZOR_API_KEY"),
-        help="X-API-Key to send, if the deployment requires one (default: $MTG_AZOR_API_KEY)",
+        default=os.environ.get("MTG_JUDGE_API_KEY"),
+        help="X-API-Key to send, if the deployment requires one (default: $MTG_JUDGE_API_KEY)",
     )
     parser.add_argument(
         "--no-stream",
@@ -151,7 +150,7 @@ def main():
         print(f"Connected to {base_url} (provider={health.get('provider')}, ready={health.get('ready')})")
     except requests.exceptions.RequestException as exc:
         print(f"Could not reach {base_url}/health ({exc}).")
-        print("Is the server running? See README.md's Quick Start, or ./run_bot.sh.")
+        print("Is the server running? See the Quick Start in README.md.")
         sys.exit(1)
 
     print("Type a Magic: The Gathering rules question, '/new' for a fresh conversation, or '/exit' to quit.\n")

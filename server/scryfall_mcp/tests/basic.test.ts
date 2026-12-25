@@ -28,22 +28,7 @@ describe("Scryfall MCP Server", () => {
     const status = server.getStatus();
     expect(status.tools).toContain("search_cards");
     expect(status.tools).toContain("get_card");
-    expect(status.tools).toContain("get_card_prices");
-    expect(status.tools).toContain("random_card");
-    expect(status.tools).toContain("search_sets");
-    expect(status.tools).toContain("build_scryfall_query");
-  });
-
-  it("should have correct resources", () => {
-    const status = server.getStatus();
-    expect(status.resources).toContain("card-database://bulk");
-    expect(status.resources).toContain("set-database://all");
-  });
-
-  it("should have correct prompts", () => {
-    const status = server.getStatus();
-    expect(status.prompts).toContain("analyze_card");
-    expect(status.prompts).toContain("build_deck");
+    expect(status.tools).toContain("get_card_rulings");
   });
 
   it("should clear caches", () => {

@@ -1,64 +1,67 @@
 import logging
+from typing import Any
+from urllib.parse import urlparse
 
-from langchain_ollama import ChatOllama
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_openai import ChatOpenAI
+from pydantic import SecretStr
 
 from core_config import Config
+from llm_agent.test_models import SCRIPTED_MODEL, ScriptedChatModel
 
 logger = logging.getLogger(__name__)
 
 
 class LLMConfigError(RuntimeError):
-    """Raised when the selected LLM_PROVIDER is missing required configuration."""
+    """Raised when the model settings can't work (e.g. no model named)."""
 
 
-def build_chat_model():
-    """Construct the chat model for the configured provider.
+def is_openrouter() -> bool:
+    host = urlparse(Config.LLM_BASE_URL).hostname or ""
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
 
-    Config.LLM_PROVIDER selects between a local Ollama model and a hosted model
-    via OpenRouter (OpenAI-API-compatible), so the same agent code runs whether or
-    not the deployment has access to local GPU/CPU inference.
-    """
-    if Config.LLM_PROVIDER == "hosted":
-        if not Config.OPENROUTER_API_KEY:
-            raise LLMConfigError(
-                "LLM_PROVIDER=hosted but OPENROUTER_API_KEY is not set."
-            )
-        return ChatOpenAI(
-            base_url=Config.OPENROUTER_BASE_URL,
-            api_key=Config.OPENROUTER_API_KEY,
-            model=Config.OPENROUTER_MODEL,
-            temperature=0.1,
-        )
 
-    if Config.LLM_MODEL.endswith(":cloud"):
-        # LLM_PROVIDER=local only means "talks to your own Ollama instance" --
-        # it does NOT mean fully offline/air-gapped. A ":cloud" tag routes
-        # inference to Ollama's own infrastructure (requires internet + a
-        # one-time `ollama signin`); the client here just proxies to it. Log
-        # this at startup rather than leaving it to be discovered from a
-        # confusing 401 at first inference, or from someone assuming
-        # LLM_PROVIDER=local was a guarantee of no network dependency.
-        logger.warning(
-            "LLM_MODEL=%s is an Ollama cloud model: inference runs on "
-            "Ollama's infrastructure, not this host, despite LLM_PROVIDER=local. "
-            "Requires internet access and a one-time 'ollama signin'. For a "
-            "genuinely offline/local model, set LLM_MODEL to a local weights tag.",
-            Config.LLM_MODEL,
-        )
+def build_chat_model(model: str | None = None, max_retries: int = 2) -> BaseChatModel:
+    """LLM_MODEL (or `model`, the fallback) on the OpenAI-compatible server at
+    LLM_BASE_URL. `test/scripted` returns CI's keyless stand-in."""
+    model = model or Config.LLM_MODEL
+    if model == SCRIPTED_MODEL:
+        logger.warning("LLM_MODEL=%s: scripted test model, not a real LLM.", SCRIPTED_MODEL)
+        return ScriptedChatModel()
+    if not Config.LLM_BASE_URL or not model:
+        raise LLMConfigError("Set LLM_BASE_URL and LLM_MODEL (run ./setup.sh, or edit .env).")
+    if is_openrouter() and not Config.LLM_API_KEY:
+        raise LLMConfigError("OpenRouter needs LLM_API_KEY.")
 
-    return ChatOllama(
-        model=Config.LLM_MODEL,
-        base_url=Config.OLLAMA_BASE_URL,
-        temperature=0.1,
-        reasoning=Config.LLM_REASONING,
-        num_predict=Config.LLM_NUM_PREDICT,
-        num_ctx=Config.LLM_NUM_CTX,
-        # Ollama's own default (1.1) is a weak penalty; raised a bit as one
-        # layer of defense against the model degenerating into repeating the
-        # same text until num_predict cuts it off (see agent.py's
-        # _truncate_repetition -- the deterministic backstop for when this
-        # doesn't fully prevent it, e.g. against an Ollama-cloud model whose
-        # own generation settings this may not reach).
-        repeat_penalty=1.3,
+    host = urlparse(Config.LLM_BASE_URL).hostname or ""
+    effort = Config.LLM_REASONING_EFFORT
+    options: dict[str, Any] = {}
+    extra_body: dict[str, Any] = {}
+    # Always cap the output: without it OpenRouter reserves the model's whole
+    # output window and refuses the call when the balance can't cover it.
+    if is_openrouter() or host == "api.openai.com":
+        options["max_completion_tokens"] = Config.LLM_MAX_TOKENS
+    else:
+        # The older name, which is the one local servers know.
+        extra_body["max_tokens"] = Config.LLM_MAX_TOKENS
+    if effort != "default":
+        if is_openrouter():
+            extra_body["reasoning"] = {"effort": effort}
+        else:
+            options["reasoning_effort"] = effort
+    if is_openrouter() and Config.OPENROUTER_ZERO_RETENTION:
+        # A model with no such host fails with a 404 naming the data policy.
+        extra_body["provider"] = {"zdr": True, "data_collection": "deny"}
+    if host != "api.openai.com":  # OpenAI's reasoning models refuse a temperature
+        options["temperature"] = 0.1
+    return ChatOpenAI(
+        base_url=Config.LLM_BASE_URL,
+        # The client insists on a key; local servers ignore it.
+        api_key=SecretStr(Config.LLM_API_KEY or "not-needed"),
+        model=model,
+        timeout=Config.LLM_TIMEOUT_SECONDS,
+        max_retries=max_retries,
+        use_responses_api=False,
+        extra_body=extra_body or None,
+        **options,
     )
