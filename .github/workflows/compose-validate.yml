@@ -21,7 +21,7 @@ jobs:
       LLM_MODEL: test/scripted
       EMBEDDING_MODEL: test/hash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker compose --profile search config --quiet
       - run: docker compose up -d --build --wait --wait-timeout 600
       - name: Ask a question
@@ -37,7 +37,7 @@ jobs:
   markdown-links:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
