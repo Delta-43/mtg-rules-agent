@@ -67,6 +67,7 @@ invite it to your server. It answers when mentioned, so it needs no privileged i
 
 ```python
 import os
+import re
 import discord
 import httpx
 
@@ -82,7 +83,7 @@ async def on_message(message: discord.Message) -> None:
         return
     if message.guild is None or message.guild.id not in ALLOWED_SERVERS:
         return
-    question = message.content.replace(client.user.mention, "").strip()
+    question = re.sub(r"<@!?\d+>", "", message.content).strip()
     conversation = f"discord-{message.channel.id}"
     async with message.channel.typing(), httpx.AsyncClient(timeout=330) as http:
         try:
