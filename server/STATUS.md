@@ -2,7 +2,7 @@
 
 _Where this stands right now. Update it when that changes._
 
-Version 2, for one person hosting on their own server. See [`README.md`](README.md) for the layout.
+Version 2.0.0 (released 2026-12-25), for one person hosting on their own server. See [`README.md`](README.md) for the layout.
 
 ## Works
 
@@ -16,15 +16,18 @@ Version 2, for one person hosting on their own server. See [`README.md`](README.
 
 ## Tested how
 
-- Unit tests for the API, agent, rules and Scryfall servers. CI also runs the whole stack
+- Unit tests: 175 for the API and agent, 38 for the rules server, 164 for the Scryfall server. CI also runs the whole stack
   with stand-in models, which proves the wiring and not the answers.
-- `server/scripts/ask_judge.py` checks real answers. Results depend on the model.
+- `server/scripts/ask_judge.py` checks real answers; results depend on the model. With
+  Gemma 4 E4B (4-bit, 8 GB graphics card) version 2 passed 81 of 100 (50 checks run twice), with a
+  median of 4 seconds an answer. On the 98 that version 1 could also run: 81 against 65.
+- Gemma as its own classifier refused no real question in the checks, but made answers no
+  better (79 of 100).
 
 ## Known gaps
 
 - Conversations are kept until deleted; nothing expires them.
 - No published images: `docker compose` builds them on your machine.
-- Small local models still misread some rules. Gemma 4 E4B (4-bit, 8 GB graphics card) passed 81 of
-  100 answer checks in version 2, with a median of 4 seconds an answer; on the 98 that version 1
-  could also run it was 81 against 65 (2026-12-25, 50 checks run twice). As its own classifier it
-  refused no real question in the checks, but made answers no better (79 of 100).
+- Small local models still misread some of the harder rules questions.
+- Not tried with a live OpenRouter key since version 2: the request format is unit-tested only.
+- The Discord example has not been run against Discord.

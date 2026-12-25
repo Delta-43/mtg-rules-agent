@@ -22,7 +22,7 @@ so it can be lifted into its own repository unchanged.
   `section` optionally restricts results to a chapter/section number (e.g. `"704"`).
 - `get_rule_by_id(rule_id)` — exact lookup by rule number (e.g. `"702.19"`),
   not semantic search. Used to independently verify a specific rule number
-  actually exists before citing it (see the main repo's `CLAUDE.md` for why
+  actually exists before citing it (see `llm_agent/CLAUDE.md` for why
   this exists and why `search_rules` isn't reliable for that job).
 - `get_rules_chapter(chapter)` — exact fetch of an entire chapter (e.g.
   `"122"` for Counters), every rule in it, no similarity ranking at all.
@@ -31,8 +31,7 @@ so it can be lifted into its own repository unchanged.
   fail to surface the governing rule because it's worded too abstractly to
   match a specific-card-phrased query — confirmed live: rule 122.6 never
   surfaced for any natural phrasing of a real Doubling Season question,
-  ranking 974th of 1172 rules by embedding similarity. See the main repo's
-  `CLAUDE.md`/`server/STATUS.md` for the full writeup, including
+  ranking 974th of 1172 rules by embedding similarity. See
   `llm_agent/agent.py`'s deterministic `FRAMEWORK_CHAPTER_TRIGGERS`, which
   pre-seeds a call to this tool for questions matching a known keyword
   list, ahead of the model's own reasoning.

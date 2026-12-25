@@ -3,6 +3,10 @@ updates:
   - package-ecosystem: npm
     directory: /server/scryfall_mcp
     schedule: {interval: monthly}
+    ignore:
+      # typescript-eslint doesn't support TypeScript 7 yet.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups: {npm: {patterns: ["*"]}}
   - package-ecosystem: pip
     directories: [/server, /server/rules_mcp]
